@@ -9,6 +9,7 @@
 					"priority": 1,
 					"action": "bin/start.sh",
 					"exitmenu": false,
+					"refresh": true,
 					"status": false
 				},
 				{
@@ -16,6 +17,7 @@
 					"priority": 2,
 					"action": "bin/stop.sh",
 					"exitmenu": false,
+					"refresh": true,
 					"status": false
 				},
 				{
@@ -23,6 +25,7 @@
 					"priority": 3,
 					"action": "bin/status.sh",
 					"exitmenu": false,
+					"refresh": true,
 					"status": false
 				}
 			]
