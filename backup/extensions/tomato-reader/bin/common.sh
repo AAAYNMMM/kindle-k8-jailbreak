@@ -10,11 +10,15 @@ TND_PIDFILE=/var/tmp/tnd.pid
 # 注意 KUAL2 不捕获 stdout，所以想让人看到结果必须走 $KUAL 1，echo 是没用的。
 show() {
   if [ -n "$KUAL" ]; then
+    _kual="$KUAL"
     msg="$1"; shift
     for l in "$@"; do
       msg=$(printf '%s\n%s' "$msg" "$l")
     done
-    $KUAL 1 "$msg" 2>/dev/null
+    "$_kual" 1 "$msg" 2>/dev/null
+    # KUAL 报告区消息没有关闭按钮、也不会自动清除，只能等下次整屏重绘才会消失。
+    # 这里延时后主动清空报告区，让结果显示几秒后自动消失，不必再手动点菜单项。
+    ( sleep 7; "$_kual" 1 " " 2>/dev/null ) >/dev/null 2>&1 &
     return 0
   fi
   command -v eips >/dev/null 2>&1 || return 0
