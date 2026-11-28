@@ -1310,7 +1310,17 @@ def opds_search(base, keyword, page=0):
 def opds_root(base):
     entries = []
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    for bid in book_list():
+    shelf = book_list()
+    if shelf:
+        # 顶部放一个「一键更新全部」，点一下就后台逐本核对并补齐所有书。
+        entries.append(
+            '<entry><title>⟳ 一键更新全部书籍（%d 本）</title>'
+            '<id>urn:tnd:updateall</id><updated>%s</updated>'
+            '<content type="text">逐本核对目录、只补新章，可退回继续看书，不影响后台</content>'
+            '<link rel="subsection" href="%s/update_all" '
+            'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
+            % (len(shelf), now, base))
+    for bid in shelf:
         # 书架页只读缓存，没缓存就显示占位名，绝不联网阻塞
         m = book_meta(bid, allow_net=False)
         total = m["total"]
@@ -1476,6 +1486,47 @@ def opds_warm(base, book_id):
     return _atom("下载 / 更新", "%s/update?book=%s" % (base, book_id), [entry], msg)
 
 
+def opds_update_all(base):
+    """一键更新全部：给书架上每本还没在跑的书触发一次 update_book，然后列状态。"""
+    shelf = book_list()
+    started = []
+    skipped = []
+    for bid in shelf:
+        if bid in _warming:
+            skipped.append(bid)
+            continue
+        if update_book(bid):
+            started.append(bid)
+        else:
+            skipped.append(bid)
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    entries = []
+    if started:
+        names = [book_meta(bid, allow_net=False)["name"] or bid for bid in started]
+        entries.append(
+            '<entry><title>已开始更新 %d 本</title><id>urn:tnd:ua:started</id>'
+            '<updated>%s</updated><content type="text">%s</content>'
+            '<link rel="subsection" href="%s/opds" '
+            'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
+            % (now, "、".join(html.escape(n) for n in names), base))
+    if skipped:
+        entries.append(
+            '<entry><title>已在下载中，跳过 %d 本</title><id>urn:tnd:ua:skip</id>'
+            '<updated>%s</updated><content type="text">这些书本来就在后台下载，不用重复触发</content>'
+            '<link rel="subsection" href="%s/opds" '
+            'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
+            % (now, len(skipped), base))
+    if not shelf:
+        entries.append(
+            '<entry><title>书架空着</title><id>urn:tnd:ua:empty</id>'
+            '<updated>%s</updated><content type="text">先去搜索并添加几本书，才能一键更新</content>'
+            '<link rel="subsection" href="%s/opds/search?q={searchTerms}" '
+            'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
+            % (now, base))
+    msg = "已触发 %d 本，逐本核对目录并只补新章；可退回继续看书" % len(started)
+    return _atom("一键更新全部", base + "/update_all", entries, msg)
+
+
 # ---------------------------------------------------------------- HTTP
 class Handler(BaseHTTPRequestHandler):
     server_version = "TND/1.0"
@@ -1616,6 +1667,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_atom(opds_root_error(self.base_url(), "书号不合法"), 400)
                 update_book(book)
                 return self.send_atom(opds_warm(self.base_url(), book))
+            if path == "/update_all":
+                return self.send_atom(opds_update_all(self.base_url()))
             return self.send_err("页面不存在", 404)
         except Exception as exc:
             traceback.print_exc()
