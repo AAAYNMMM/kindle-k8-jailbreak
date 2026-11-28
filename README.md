@@ -90,11 +90,22 @@ Ret r0
 
 | 方式 | 命令 | 是否改系统分区 | 撤销方式 |
 |---|---|---|---|
+| 状态检查 | `bin/status.sh` | 否 | — |
 | 一次性开机挂载（推荐先试） | `bin/boottest.sh` | 否 | 再开机一次即还原（任务会自我删除） |
 | 永久写入 | `bin/apply.sh` | 是 | `bin/restore.sh` |
 | 手工 bind mount | `mount --bind patched target && restart kppmainapp` | 否 | 重启 |
 
 ⚠️ **不要用 `restart kppmainapp` 验证**。从 KUAL 里重启书库进程会落到「欢迎使用 Kindle」首启路由且触摸不响应，看起来像打坏了，其实是这个动作本身的问题。要验证就走 `boottest.sh`，走真实开机流程。
+
+⚠️ **永久写入前必须先卸掉 bind mount**。若开机测试的挂载还在（点是第 3 项前没重启），会发生两件事：
+
+```
+mv: can't rename '...KPPMainApp.js.hbc.new': Device or resource busy
+```
+
+内核不允许 `rename` 覆盖一个挂载点，系统分区其实一个字节都没写；而随后的 `md5sum` 会**读穿挂载**，读到的仍是补丁内容，于是校验通过、提示成功、自动重启——重启后挂载消失，文件回到原版，看上去就是「永久应用无效」。
+
+所以 `apply.sh` / `restore.sh` 都先 `umount` 目标，并且用 `/proc/mounts` 确认它已不是挂载点，才允许写入和校验。`status.sh` 可随时区分「临时挂载中」与「已写入磁盘」。
 
 ⚠️ **必须保留 `/app/KPPMainApp/js/KPPMainApp.js.hbc` 的原件**（`extract.sh` 会存到 `extensions/KPPfix/files/`）。打坏了用 `restore.sh` 一键回原版。
 

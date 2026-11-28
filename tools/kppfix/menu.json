@@ -5,6 +5,12 @@
 			"priority": 1,
 			"items": [
 				{
+					"name": "0. 查看当前状态（先看这个）",
+					"priority": 0,
+					"action": "bin/status.sh",
+					"exitmenu": true
+				},
+				{
 					"name": "1. 提取原始文件（已完成）",
 					"priority": 1,
 					"action": "bin/extract.sh",
@@ -17,7 +23,7 @@
 					"exitmenu": true
 				},
 				{
-					"name": "3. 永久应用",
+					"name": "3. 永久应用（写入系统分区）",
 					"priority": 3,
 					"action": "bin/apply.sh",
 					"exitmenu": true
