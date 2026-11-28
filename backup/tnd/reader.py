@@ -1429,9 +1429,9 @@ def opds_book(base, book_id):
             % (book_id, now, total, base, book_id))
     if book_id in set(book_list()):
         entries.append(
-            '<entry><title>✕ 从书架移除（只删登记，不删已下载的书）</title>'
+            '<entry><title>✕ 从书架移除（彻底删除本书、缓存与文件）</title>'
             '<id>urn:tnd:del:%s</id><updated>%s</updated>'
-            '<content type="text">误加的书用这个删掉；documents 里的 mobi 和缓存都留着</content>'
+            '<content type="text">删书架登记、分章缓存、documents 里的 mobi/epub，不可恢复</content>'
             '<link rel="subsection" href="%s/del?book=%s" '
             'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
             % (book_id, now, base, book_id))
