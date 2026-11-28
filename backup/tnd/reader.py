@@ -6,6 +6,7 @@ KUAL 启动后在 Kindle 浏览器访问 http://127.0.0.1:8080 即可按章阅�
 
 只用标准库，兼容 Python 3.6+。
 """
+import glob
 import hashlib
 import html
 import json
@@ -410,8 +411,11 @@ def add_book(book_id):
 
 
 def remove_book(book_id):
-    """从书架移除登记（不动已下载的 epub 和缓存）。"""
+    """彻底删除：书架登记、data 缓存、documents 里的 mobi/epub、meta/recent 记录。"""
     book_id = str(book_id)
+    m = book_meta(book_id, allow_net=False) or {}
+    title = m.get("name") or ""
+
     changed = False
     cfg = load_json(BOOKS_FILE, {}) or {}
     books = [str(b) for b in (cfg.get("books") or []) if str(b) != book_id]
@@ -421,6 +425,7 @@ def remove_book(book_id):
         changed = True
     except Exception as exc:
         _log("remove book fail %s %s" % (book_id, exc))
+
     # recent 也会被书单读出来，一并清掉，否则删了又冒出来
     recent = load_json(RECENT_FILE, {}) or {}
     if book_id in recent:
@@ -429,8 +434,54 @@ def remove_book(book_id):
             save_json(RECENT_FILE, recent)
         except Exception:
             pass
+
+    # data 缓存：章节 / 目录 / 追更状态 / 整本 epub / 分章 xhtml
+    n = 0
+    for d, pat in (
+        (CACHE_DIR, "%s_*.json" % book_id),
+        (TOC_DIR, "%s.json" % book_id),
+        (WARM_DIR, "%s.json" % book_id),
+        (EPUB_DIR, "%s_full.epub" % book_id),
+        (XHTML_DIR, "%s_*.xhtml" % book_id),
+    ):
+        for p in glob.glob(os.path.join(d, pat)):
+            try:
+                os.remove(p)
+                n += 1
+            except OSError:
+                pass
+
+    # meta.json 里去掉这条
+    all_meta = load_json(META_FILE, {}) or {}
+    if book_id in all_meta:
+        all_meta.pop(book_id, None)
+        try:
+            save_json(META_FILE, all_meta)
+        except Exception:
+            pass
+
+    # documents 里的 mobi / epub（彻底删，释放书库空间）
+    if title:
+        for p in (mobi_path(title), doc_path(title)):
+            try:
+                os.remove(p)
+                n += 1
+            except OSError:
+                pass
+
+    # 清内存里该书的痕迹，避免残留进程还拿着旧数据
+    _meta_cache.pop(book_id, None)
+    with _cache_lock:
+        for k in [k for k in _cache if k.startswith(book_id + "_")]:
+            _cache.pop(k, None)
+    with _body_cache_lock:
+        for k in [k for k in _body_cache if k[0] == book_id]:
+            _body_cache.pop(k, None)
+    with _warm_lock:
+        _warming.discard(book_id)
+
     if changed:
-        _log("remove book %s（书架剩 %d 本）" % (book_id, len(books)))
+        _log("remove book %s（书架剩 %d 本，清 %d 个文件）" % (book_id, len(books), n))
     return changed
 
 
@@ -1334,24 +1385,9 @@ def opds_book(base, book_id):
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     entries = []
 
-    # 书本身的信息：作者 / 字数 / 评分 / 分类 / 简介。
-    # 单独做一个不含链接的 entry —— KOReader 点开书就能先读到「这是什么书」，
-    # 再往下才是下载动作。以前这里只有下载按钮，看着就像「没详情」。
-    bits = []
-    if m.get("author"):
-        bits.append("作者：" + m["author"])
-    if m.get("words"):
-        bits.append("%.1f 万字" % (m["words"] / 10000.0))
-    if m.get("score") and m["score"] not in ("0", "0.0"):
-        bits.append("评分：" + m["score"])
-    if m.get("category"):
-        bits.append(m["category"])
-    bits.append("共 %d 章" % total)
-    detail = " · ".join(bits)
-    if m.get("abstract"):
-        detail += "\n" + m["abstract"]
-    # KOReader 的 OPDS 列表只显示「标题 - 作者」，content 要长按才看得到。
-    # 所以把作者/评分/分类直接拼进标题，再补 <author> 标签，一进书页就能看到详情。
+    # 书本身的信息：书名 · 作者 · 评分 · 分类。
+    # KOReader 的 OPDS 列表只渲染「标题」一行，<content> 和 <author> 标签要么不显示、
+    # 要么和标题里的作者重复；所以只拼一个干净的 title，简介不再放（长按也无反应）。
     info_title = m["name"] or book_id
     if m.get("author"):
         info_title += " · " + m["author"]
@@ -1359,15 +1395,11 @@ def opds_book(base, book_id):
         info_title += " · %s 分" % m["score"]
     if m.get("category"):
         info_title += " · " + m["category"]
-    info_author = ('<author><name>%s</name></author>' % html.escape(m["author"])) \
-        if m.get("author") else ""
     entries.append(
-        '<entry><title>%s</title>%s<id>urn:tnd:info:%s</id><updated>%s</updated>'
-        '<content type="text">%s</content>'
+        '<entry><title>%s</title><id>urn:tnd:info:%s</id><updated>%s</updated>'
         '<link rel="subsection" href="%s/opds/book?book=%s" '
         'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
-        % (html.escape(info_title), info_author, book_id, now, html.escape(detail),
-           base, book_id))
+        % (html.escape(info_title), book_id, now, base, book_id))
     ws = warm_state(book_id)
     have = int(ws.get("done") or 0)
     snap = int(ws.get("snap_upto") or 0)
@@ -1554,10 +1586,11 @@ class Handler(BaseHTTPRequestHandler):
                 name = (book_meta(book, allow_net=False) or {}).get("name") or book
                 remove_book(book)
                 now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-                return self.send_atom(_atom("已移除", "%s/del?book=%s" % (base, book), [
-                    '<entry><title>已从书架移除《%s》</title><id>urn:tnd:delok:%s</id>'
+                return self.send_atom(_atom("已删除", "%s/del?book=%s" % (base, book), [
+                    '<entry><title>已删除《%s》</title><id>urn:tnd:delok:%s</id>'
                     '<updated>%s</updated><content type="text">'
-                    '书库 documents 里的 mobi 没有被删，想再读就再搜一次加回来</content>'
+                    '书架登记、缓存章节、documents 里的 mobi/epub 都已清掉；'
+                    '想再读就再搜一次加回来</content>'
                     '<link rel="subsection" href="%s/opds" '
                     'type="application/atom+xml;profile=opds-catalog;kind=navigation"/>'
                     '</entry>' % (html.escape(name), book, now, base)],
