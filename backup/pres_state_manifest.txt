@@ -1,0 +1,100 @@
+12288	/d/.active_content_sandbox/browser/resource/LocalStorage/file__0.localstorage
+151552	/d/.active_content_sandbox/store/resource/LocalStorage/https_www.amazon.cn_0.localstorage
+76	/d/System Volume Information/IndexerVolumeGuid
+12	/d/System Volume Information/WPSettings.dat
+33064	/d/amazon-cover-bug/thumbnail_0878b50c-faff-4540-836f-36f67acf0faa_EBOK_portrait.jpg
+27059	/d/amazon-cover-bug/thumbnail_2be49af4-18e3-4a22-85c2-c3841999de3d_EBOK_portrait.jpg
+27082	/d/amazon-cover-bug/thumbnail_3091c627-31dd-4303-8932-d7e06bb9d8d8_EBOK_portrait.jpg
+18433	/d/amazon-cover-bug/thumbnail_b0c21ab3-d46a-4f3c-8c96-35c9e23c2bc5_EBOK_portrait.jpg
+21050	/d/amazon-cover-bug/thumbnail_cc9250db-e32d-420c-838b-95d6bcd940b7_EBOK_portrait.jpg
+30881	/d/amazon-cover-bug/thumbnail_ed726dd4-caba-4e4d-b891-b4da7db06afc_EBOK_portrait.jpg
+28672	/d/audible/default.hushpuppy.db
+9118	/d/audible/hushpuppy-internationalization.xml
+3163622	/d/documents/De Nei La _Mei Duo Si/Xi Tong Zhi Mei  (Zhan Lu Wen Hua _Cai Fu Hui ) - De Nei La _Mei Duo Si.mobi
+151	/d/documents/De Nei La _Mei Duo Si/Xi Tong Zhi Mei  (Zhan Lu Wen Hua _Cai Fu Hui ) - De Nei La _Mei Duo Si.sdr/Xi Tong Zhi Mei  (Zhan Lu Wen Hua _Cai Fu Hui ) - De Nei La _Mei Duo Si1e5c0762790836d045d532898324d95d.mbp1
+151	/d/documents/De Nei La _Mei Duo Si/Xi Tong Zhi Mei  (Zhan Lu Wen Hua _Cai Fu Hui ) - De Nei La _Mei Duo Si.sdr/Xi Tong Zhi Mei  (Zhan Lu Wen Hua _Cai Fu Hui ) - De Nei La _Mei Duo Si1e5c0762790836d045d532898324d95d.mbp1.bad_file
+667	/d/documents/De Nei La _Mei Duo Si/Xi Tong Zhi Mei  (Zhan Lu Wen Hua _Cai Fu Hui ) - De Nei La _Mei Duo Si.sdr/Xi Tong Zhi Mei  (Zhan Lu Wen Hua _Cai Fu Hui ) - De Nei La _Mei Duo Si1e5c0762790836d045d532898324d95d.mbs
+412965	/d/documents/Liu Zhen Yun/Shou Ji  - Liu Zhen Yun.azw3
+1023	/d/documents/Liu Zhen Yun/Shou Ji  - Liu Zhen Yun.sdr/Shou Ji  - Liu Zhen Yun.apnx
+585	/d/documents/Liu Zhen Yun/Shou Ji  - Liu Zhen Yun.sdr/Shou Ji  - Liu Zhen Yun1e5c0762790836d045d532898324d95d.azw3f
+1311	/d/documents/Liu Zhen Yun/Shou Ji  - Liu Zhen Yun.sdr/Shou Ji  - Liu Zhen Yun1e5c0762790836d045d532898324d95d.azw3r
+1311	/d/documents/Liu Zhen Yun/Shou Ji  - Liu Zhen Yun.sdr/Shou Ji  - Liu Zhen Yun1e5c0762790836d045d532898324d95d.azw3r.bad_file
+2109978	/d/documents/Ni Er _Tang Na De _Wo Er Shi/Yu Shen Dui Hua 123_Yu Shen Wei You  - Ni Er _Tang Na De _Wo Er Shi.mobi
+4621	/d/documents/Ni Er _Tang Na De _Wo Er Shi/Yu Shen Dui Hua 123_Yu Shen Wei You  - Ni Er _Tang Na De _Wo Er Shi.sdr/Yu Shen Dui Hua 123_Yu Shen Wei You  - Ni Er _Tang Na De _Wo Er Shi.apnx
+5745	/d/documents/Ni Er _Tang Na De _Wo Er Shi/Yu Shen Dui Hua 123_Yu Shen Wei You  - Ni Er _Tang Na De _Wo Er Shi.sdr/Yu Shen Dui Hua 123_Yu Shen Wei You  - Ni Er _Tang Na De _Wo Er Shi1e5c0762790836d045d532898324d95d.mbp1
+429	/d/documents/Ni Er _Tang Na De _Wo Er Shi/Yu Shen Dui Hua 123_Yu Shen Wei You  - Ni Er _Tang Na De _Wo Er Shi.sdr/Yu Shen Dui Hua 123_Yu Shen Wei You  - Ni Er _Tang Na De _Wo Er Shi1e5c0762790836d045d532898324d95d.mbs
+1462664	/d/documents/Zhou Ling/Ren Zhi Jue Xing _Kai Qi Zi Wo Gai Bian De Yuan Dong Li (Dang Nen Neng __ Zuo Zhe Wei Lan Ji Shang Li Jian !) - Zhou Ling.mobi
+993	/d/documents/Zhou Ling/Ren Zhi Jue Xing _Kai Qi Zi Wo Gai Bian De Yuan Dong Li (Dang Nen Neng __ Zuo Zhe Wei Lan Ji Shang Li Jian !) - Zhou Ling.sdr/Ren Zhi Jue Xing _Kai Qi Zi Wo Gai Bian De Yuan Dong Li (Dang Nen Neng __ Zuo Zhe Wei Lan Ji Shang Li Jian !) - Zhou Ling.apnx
+1210	/d/documents/Zhou Ling/Ren Zhi Jue Xing _Kai Qi Zi Wo Gai Bian De Yuan Dong Li (Dang Nen Neng __ Zuo Zhe Wei Lan Ji Shang Li Jian !) - Zhou Ling.sdr/Ren Zhi Jue Xing _Kai Qi Zi Wo Gai Bian De Yuan Dong Li (Dang Nen Neng __ Zuo Zhe Wei Lan Ji Shang Li Jian !) - Zhou Ling1e5c0762790836d045d532898324d95d.mbp1
+1210	/d/documents/Zhou Ling/Ren Zhi Jue Xing _Kai Qi Zi Wo Gai Bian De Yuan Dong Li (Dang Nen Neng __ Zuo Zhe Wei Lan Ji Shang Li Jian !) - Zhou Ling.sdr/Ren Zhi Jue Xing _Kai Qi Zi Wo Gai Bian De Yuan Dong Li (Dang Nen Neng __ Zuo Zhe Wei Lan Ji Shang Li Jian !) - Zhou Ling1e5c0762790836d045d532898324d95d.mbp1.bad_file
+715	/d/documents/Zhou Ling/Ren Zhi Jue Xing _Kai Qi Zi Wo Gai Bian De Yuan Dong Li (Dang Nen Neng __ Zuo Zhe Wei Lan Ji Shang Li Jian !) - Zhou Ling.sdr/Ren Zhi Jue Xing _Kai Qi Zi Wo Gai Bian De Yuan Dong Li (Dang Nen Neng __ Zuo Zhe Wei Lan Ji Shang Li Jian !) - Zhou Ling1e5c0762790836d045d532898324d95d.mbs
+1387163	/d/documents/[(Mei )] Luo Bo Te _Fu Wo De/Long Dan (Luo Bo Te _Fu Wo De  Ying He Ke Huan De Zhi Gao Zhi Z  Ke Huan Shi Jie Chu Pin ) - [(Mei )] Luo Bo Te _Fu Wo De.mobi
+1237	/d/documents/[(Mei )] Luo Bo Te _Fu Wo De/Long Dan (Luo Bo Te _Fu Wo De  Ying He Ke Huan De Zhi Gao Zhi Z  Ke Huan Shi Jie Chu Pin ) - [(Mei )] Luo Bo Te _Fu Wo De.sdr/Long Dan (Luo Bo Te _Fu Wo De  Ying He Ke Huan De Zhi Gao Zhi Z  Ke Huan Shi Jie Chu Pin ) - [(Mei )] Luo Bo Te _Fu Wo De.apnx
+619	/d/documents/[(Mei )] Luo Bo Te _Fu Wo De/Long Dan (Luo Bo Te _Fu Wo De  Ying He Ke Huan De Zhi Gao Zhi Z  Ke Huan Shi Jie Chu Pin ) - [(Mei )] Luo Bo Te _Fu Wo De.sdr/Long Dan (Luo Bo Te _Fu Wo De  Ying He Ke Huan De Zhi Gao Zhi Z  Ke Huan Shi Jie Chu Pin ) - [(Mei )] Luo Bo Te _Fu Wo De1e5c0762790836d045d532898324d95d.azw3f
+1621	/d/documents/[(Mei )] Luo Bo Te _Fu Wo De/Long Dan (Luo Bo Te _Fu Wo De  Ying He Ke Huan De Zhi Gao Zhi Z  Ke Huan Shi Jie Chu Pin ) - [(Mei )] Luo Bo Te _Fu Wo De.sdr/Long Dan (Luo Bo Te _Fu Wo De  Ying He Ke Huan De Zhi Gao Zhi Z  Ke Huan Shi Jie Chu Pin ) - [(Mei )] Luo Bo Te _Fu Wo De1e5c0762790836d045d532898324d95d.azw3r
+859462	/d/documents/[Ying ]Ha Ye Ke/Tong Wang Nu Yi Zhi Lu  - [Ying ]Ha Ye Ke.azw3
+1646	/d/documents/[Ying ]Ha Ye Ke/Tong Wang Nu Yi Zhi Lu  - [Ying ]Ha Ye Ke.sdr/Tong Wang Nu Yi Zhi Lu  - [Ying ]Ha Ye Ke.apnx
+494	/d/documents/[Ying ]Ha Ye Ke/Tong Wang Nu Yi Zhi Lu  - [Ying ]Ha Ye Ke.sdr/Tong Wang Nu Yi Zhi Lu  - [Ying ]Ha Ye Ke1e5c0762790836d045d532898324d95d.azw3f
+2071	/d/documents/[Ying ]Ha Ye Ke/Tong Wang Nu Yi Zhi Lu  - [Ying ]Ha Ye Ke.sdr/Tong Wang Nu Yi Zhi Lu  - [Ying ]Ha Ye Ke1e5c0762790836d045d532898324d95d.azw3r
+2071	/d/documents/[Ying ]Ha Ye Ke/Tong Wang Nu Yi Zhi Lu  - [Ying ]Ha Ye Ke.sdr/Tong Wang Nu Yi Zhi Lu  - [Ying ]Ha Ye Ke1e5c0762790836d045d532898324d95d.azw3r.bad_file
+8806108	/d/documents/现代汉语词典_B00AKJGTAQ.azw
+346	/d/documents/现代汉语词典_B00AKJGTAQ.sdr/AssetDownloadMetadata.meta
+2399	/d/documents/现代汉语词典_B00AKJGTAQ.sdr/B00AKJGTAQ.mf
+55105	/d/documents/现代汉语词典_B00AKJGTAQ.sdr/StartActions.data.B00AKJGTAQ.asc
+384	/d/documents/现代汉语词典_B00AKJGTAQ.sdr/现代汉语词典_B00AKJGTAQ.phl
+156	/d/documents/现代汉语词典_B00AKJGTAQ.sdr/现代汉语词典_B00AKJGTAQ1e5c0762790836d045d532898324d95d.mbp1
+261	/d/documents/现代汉语词典_B00AKJGTAQ.sdr/现代汉语词典_B00AKJGTAQ1e5c0762790836d045d532898324d95d.mbs
+284	/d/driveinfo.calibre
+23196	/d/fonts/Readme.txt
+220940	/d/metadata.calibre
+1304	/d/system/.mrch/amzn1_account_AHYEZNBHY4NL5HPWCFYLLZL4NQHQ_0567eddb-0b6e-4415-863e-4c05649fa921_IMAGE_1QR_code_WD_S._CB590894875_.png
+974848	/d/system/Search Indexes/Index.db
+8	/d/system/Search Indexes/Index.lg
+225328	/d/system/Search Indexes/y00dec6049b95e8cc158e252d32039048
+300427	/d/system/Search Indexes/y4c1b27d709ae5a69b6812c88cfe6f9d0
+1135957	/d/system/Search Indexes/y998a1b33290c24b8983c2bc5f0a7d9fb
+151639	/d/system/Search Indexes/yc126dc6e5bf3888cfdf2e837af9fbc0d
+262228	/d/system/Search Indexes/yc36402e655ecfea6520e9e61dd068765
+224140	/d/system/Search Indexes/yfb52c48a6d59b00461788ef89cd64099
+0	/d/system/bookwizard/upsell_state.json
+1304	/d/system/cmm/home/QR_code_WD_S._CB590894875_.png
+61440	/d/system/fmcache/fmcache.db
+37687296	/d/system/fonts/zh-Hans.font
+61440	/d/system/freetime/freetime.db
+41790	/d/system/kf8/0f27fb56150e9892447d36b783f48984
+32306	/d/system/kf8/4afe7de28f833156f59971134bf8ea6c
+36841	/d/system/kf8/84bbb1296828844fd2af22a2a4894c40
+37854	/d/system/kf8/84c3740ed72b4111974a2901b79a1568
+57845	/d/system/kf8/956e5404fccc92cc30460a292bbf5adf
+46771	/d/system/kf8/ab584333c2cedc7278dcc70ae1f92323
+59184	/d/system/kf8/cb9e12f2fd7dd2a96634c9f3c6ae9683
+13290496	/d/system/kll/CC-CEDICT.cn-kll.zh.pn.klld
+12241920	/d/system/kll/cn-kll.en.zh.klld
+6455	/d/system/pdf/ba238c0c1b83999208d6dbadb13a0421
+171589	/d/system/pdf/f11797e5d3f46d7a9f385815ce141318
+12288	/d/system/readingstreams/readingstreams.db
+1131	/d/system/release_notes/4097490002-AAHKV2X7AFYLW-zh_CN.html
+33064	/d/system/thumbnails/thumbnail_0878b50c-faff-4540-836f-36f67acf0faa_EBOK_portrait.jpg
+27059	/d/system/thumbnails/thumbnail_2be49af4-18e3-4a22-85c2-c3841999de3d_EBOK_portrait.jpg
+27082	/d/system/thumbnails/thumbnail_3091c627-31dd-4303-8932-d7e06bb9d8d8_EBOK_portrait.jpg
+6263	/d/system/thumbnails/thumbnail_B00771V9HS_EBOK_portrait.jpg
+6159	/d/system/thumbnails/thumbnail_B009HB9VMG_EBOK_portrait.jpg
+6051	/d/system/thumbnails/thumbnail_B00A8QWAFO_EBOK_portrait.jpg
+3261	/d/system/thumbnails/thumbnail_B00AKJGTAQ_EBOK_portrait.jpg
+6180	/d/system/thumbnails/thumbnail_B00BLPTGJY_EBOK_portrait.jpg
+10302	/d/system/thumbnails/thumbnail_B00BLPTGKI_EBOK_portrait.jpg
+7225	/d/system/thumbnails/thumbnail_B00C390GYQ_EBOK_portrait.jpg
+6188	/d/system/thumbnails/thumbnail_B00D9BH44C_EBOK_portrait.jpg
+4055	/d/system/thumbnails/thumbnail_B00D9BH46A_EBOK_portrait.jpg
+7055	/d/system/thumbnails/thumbnail_B00HPQ9EX6_EBOK_portrait.jpg
+7898	/d/system/thumbnails/thumbnail_B00HPQ9EYK_EBOK_portrait.jpg
+3385	/d/system/thumbnails/thumbnail_B07NVX2M3Q_EBOK_portrait.jpg
+2937	/d/system/thumbnails/thumbnail_B07S33ZP26_EBOK_portrait.jpg
+18433	/d/system/thumbnails/thumbnail_b0c21ab3-d46a-4f3c-8c96-35c9e23c2bc5_EBOK_portrait.jpg
+21050	/d/system/thumbnails/thumbnail_cc9250db-e32d-420c-838b-95d6bcd940b7_EBOK_portrait.jpg
+30881	/d/system/thumbnails/thumbnail_ed726dd4-caba-4e4d-b891-b4da7db06afc_EBOK_portrait.jpg
+20153	/d/system/userannotlogsDir/annotation_1711611265376
+593	/d/system/userannotlogsDir/processing_annotation_1711554113884
+31	/d/system/version.txt
+0	/d/system/vocabulary/booklet_control
+65536	/d/system/vocabulary/vocab.db

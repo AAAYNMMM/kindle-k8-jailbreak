@@ -1,0 +1,23 @@
+# 禁止入库：亚马逊原始二进制与受版权保护的书籍
+*.bin
+*.hbc
+*.hbc.orig
+*.hbc.patched
+*.azw
+*.azw3
+*.mobi
+*.kfx
+*.epub
+*.pdf
+*.zip
+*.tar.gz
+
+# Calibre 设备记录（含本机路径与书单）
+driveinfo.calibre
+metadata.calibre
+
+# 系统杂物
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc

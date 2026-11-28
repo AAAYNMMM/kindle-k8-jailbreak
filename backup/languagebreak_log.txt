@@ -1,0 +1,15 @@
+LanguageBreak by Marek
+It was the chinese all along.
+big thanks to bluebotlabs, GeorgeYellow and Niluje
+Loaded logging functions
+I am root - uid=0(root) gid=0(root)
+/etc/uks.sqsh - exists - replacing whole sqshfs
+Got uks loop device at /dev/loop/8
+Added developer key :)
+pubdevkey01.pem
+pubprodkey01.pem
+pubprodkey02.pem
+Updated permissions for new squashfs keystore
+Enabled developer flag
+Enabled mntus exec flag
+Finished installing jailbreak!

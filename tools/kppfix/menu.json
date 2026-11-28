@@ -1,0 +1,34 @@
+{
+	"items": [
+		{
+			"name": "去掉「必须注册」弹窗 / KPP popup",
+			"priority": 1,
+			"items": [
+				{
+					"name": "1. 提取原始文件（已完成）",
+					"priority": 1,
+					"action": "bin/extract.sh",
+					"exitmenu": true
+				},
+				{
+					"name": "2. 开机测试（重启生效，再开机自动还原）",
+					"priority": 2,
+					"action": "bin/boottest.sh",
+					"exitmenu": true
+				},
+				{
+					"name": "3. 永久应用",
+					"priority": 3,
+					"action": "bin/apply.sh",
+					"exitmenu": true
+				},
+				{
+					"name": "4. 还原原版",
+					"priority": 4,
+					"action": "bin/restore.sh",
+					"exitmenu": true
+				}
+			]
+		}
+	]
+}

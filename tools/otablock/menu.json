@@ -1,0 +1,28 @@
+{
+	"items": [
+		{
+			"name": "OTA 封锁 / Block OTA",
+			"priority": 1,
+			"items": [
+				{
+					"name": "1. 执行封堵（自动重启）",
+					"priority": 1,
+					"action": "bin/block.sh",
+					"exitmenu": true
+				},
+				{
+					"name": "2. 查看当前状态",
+					"priority": 2,
+					"action": "bin/status.sh",
+					"exitmenu": true
+				},
+				{
+					"name": "3. 恢复升级能力（自动重启）",
+					"priority": 3,
+					"action": "bin/restore.sh",
+					"exitmenu": true
+				}
+			]
+		}
+	]
+}
