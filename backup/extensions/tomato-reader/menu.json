@@ -19,14 +19,6 @@
 					"exitmenu": false,
 					"status": false,
 					"date": true
-				},
-				{
-					"name": "3. 查看状态",
-					"priority": 3,
-					"action": "bin/status.sh",
-					"exitmenu": false,
-					"status": false,
-					"date": true
 				}
 			]
 		}
