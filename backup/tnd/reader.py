@@ -1178,8 +1178,10 @@ def opds_root_error(base, err):
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     return _atom("番茄阅读 · 出错", base + "/opds",
                  ['<entry><title>目录生成失败</title><id>urn:tnd:err</id>'
-                  '<updated>%s</updated><content type="text">%s</content></entry>'
-                  % (now, html.escape(str(err)))])
+                  '<updated>%s</updated><content type="text">%s</content>'
+                  '<link rel="subsection" href="%s/opds" '
+                  'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
+                  % (now, html.escape(str(err)), base)])
 
 
 def opds_search(base, keyword, page=0):
@@ -1193,7 +1195,10 @@ def opds_search(base, keyword, page=0):
         return _atom("搜索书架", self_href,
                      ['<entry><title>输入书名或作者</title><id>urn:tnd:noq</id>'
                       '<updated>%s</updated><content type="text">'
-                      '拼音也认：shiri 就能搜到「十日终焉」</content></entry>' % now],
+                      '拼音也认：shiri 就能搜到「十日终焉」</content>'
+                      '<link rel="subsection" href="%s/opds" '
+                      'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
+                      % (now, base)],
                      "点目录菜单里的搜索，输入关键词", tpl)
     try:
         books, more = search_books(keyword, page)
@@ -1202,8 +1207,10 @@ def opds_search(base, keyword, page=0):
         return _atom("搜索：%s" % keyword, self_href,
                      ['<entry><title>搜索失败</title><id>urn:tnd:serr</id>'
                       '<updated>%s</updated><content type="text">%s'
-                      '（先确认 Wi-Fi 已连接，再点菜单里的搜索重试）</content></entry>'
-                      % (now, html.escape(str(exc)))],
+                      '（先确认 Wi-Fi 已连接，再点菜单里的搜索重试）</content>'
+                      '<link rel="subsection" href="%s/opds" '
+                      'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
+                      % (now, html.escape(str(exc)), base)],
                      "搜索没成功", tpl)
     shelf = set(book_list())
     entries = []
@@ -1232,7 +1239,10 @@ def opds_search(base, keyword, page=0):
     if not entries:
         entries.append('<entry><title>没找到</title><id>urn:tnd:none</id>'
                        '<updated>%s</updated><content type="text">换个关键词试试：'
-                       '少打几个字、只打书名前半段，或直接打拼音</content></entry>' % now)
+                       '少打几个字、只打书名前半段，或直接打拼音</content>'
+                       '<link rel="subsection" href="%s/opds" '
+                       'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
+                       % (now, base))
     if more:
         entries.append(
             '<entry><title>下一页（第 %d 页）</title><id>urn:tnd:sp:%d</id>'
@@ -1267,7 +1277,10 @@ def opds_root(base):
         entries.append('<entry><title>（书架空着）</title><id>urn:tnd:empty</id>'
                        '<updated>%s</updated>'
                        '<content type="text">点左上角菜单里的「搜索」，输入书名或拼音找书'
-                       '</content></entry>' % now)
+                       '</content>'
+                       '<link rel="subsection" href="%s/opds/search?q={searchTerms}" '
+                       'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
+                       % (now, base))
     return _atom("番茄阅读 · 书架", base + "/opds", entries,
                  "点书名下载/更新；左上角菜单可搜书添加",
                  base + "/opds/search?q={searchTerms}")
@@ -1335,8 +1348,11 @@ def opds_book(base, book_id):
         detail += "\n" + m["abstract"]
     entries.append(
         '<entry><title>%s</title><id>urn:tnd:info:%s</id><updated>%s</updated>'
-        '<content type="text">%s</content></entry>'
-        % (html.escape(m["name"] or book_id), book_id, now, html.escape(detail)))
+        '<content type="text">%s</content>'
+        '<link rel="subsection" href="%s/opds/book?book=%s" '
+        'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
+        % (html.escape(m["name"] or book_id), book_id, now, html.escape(detail),
+           base, book_id))
     ws = warm_state(book_id)
     have = int(ws.get("done") or 0)
     snap = int(ws.get("snap_upto") or 0)
@@ -1406,8 +1422,10 @@ def opds_warm(base, book_id):
         msg += "；书库里「%s（连载）」当前 %d 章" % (title or "本书", snap)
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     entry = ('<entry><title>%d%%（%d/%d 章）</title><id>urn:tnd:updstate:%s</id>'
-             '<updated>%s</updated><content type="text">%s</content></entry>'
-             % (pct, done, total, book_id, now, html.escape(msg)))
+             '<updated>%s</updated><content type="text">%s</content>'
+             '<link rel="subsection" href="%s/opds/book?book=%s" '
+             'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
+             % (pct, done, total, book_id, now, html.escape(msg), base, book_id))
     return _atom("下载 / 更新", "%s/update?book=%s" % (base, book_id), [entry], msg)
 
 
