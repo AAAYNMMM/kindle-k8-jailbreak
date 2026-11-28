@@ -27,11 +27,12 @@ EXT_MAP = [
     ("backup/extensions/MRInstaller", "extensions/MRInstaller"),
     ("tools/kppfix", "extensions/KPPfix"),
     ("tools/otablock", "extensions/OTAblock"),
+    ("backup/mkk", "mkk"),
 ]
 
 TODO = [
     "python3（kindle-python 0.15.N r18981）装到 /mnt/us/python3",
-    "KUAL（coplate）+ MRPI 解压到根目录，跑一次 ;log mrpi 注册菜单",
+    "KUAL（coplate）解压到根目录，跑一次 ;log mrpi 注册菜单",
     "KOReader 解压到 /mnt/us/koreader（extensions/koreader 只是启动壳）",
     "KPPfix：进 KUAL → 1. 提取原始文件，电脑端生成补丁后再 apply",
     "OTAblock：进 KUAL →「OTA 封锁」→ 1. 三层封堵",
@@ -51,6 +52,23 @@ def force_writable(path):
         pass
 
 
+def copy_one(src, dst):
+    """写一个文件。原地覆盖被设备占住时，删掉重建——FAT32 上这条路走得通。"""
+    force_writable(dst)
+    try:
+        shutil.copy2(src, dst)
+        return
+    except PermissionError:
+        pass
+    try:
+        os.remove(dst)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        sys.exit("写不进 %s：%s\n先在 KUAL 里「停止服务」，拔线重插后再试。" % (dst, exc))
+    shutil.copy2(src, dst)
+
+
 def copy_tree(src, dst, dry=False, skip=()):
     n = 0
     for root, dirs, files in os.walk(src):
@@ -67,8 +85,7 @@ def copy_tree(src, dst, dry=False, skip=()):
                 print("    + %s" % os.path.relpath(d, dst))
                 n += 1
                 continue
-            force_writable(d)
-            shutil.copy2(os.path.join(root, f), d)
+            copy_one(os.path.join(root, f), d)
             n += 1
     return n
 
@@ -103,8 +120,7 @@ def main():
             if a.dry_run:
                 print("    + %s" % os.path.join(cfg, f))
                 continue
-            force_writable(os.path.join(cfg, f))
-            shutil.copy2(s, os.path.join(cfg, f))
+            copy_one(s, os.path.join(cfg, f))
             total += 1
 
     if a.only in (None, "ext"):

@@ -30,6 +30,7 @@ backup/
     run.sh                    启动器：找 python3、配 LD_LIBRARY_PATH、前台跑 reader.py
     config/meta.json          书单（书名/作者/章数）
     config/books.json         已加入书库的书号
+  mkk/                        MKK（ixtab 的开发者证书套件）：KUAL 能启动的前提，出厂重置会丢
   extensions/                 KUAL 扩展快照（除 KPPfix/OTAblock，见 tools/）
     tomato-reader/            番茄阅读的 KUAL 菜单壳（启动/停止/状态）
     wifi-transfer/            无线传输小工具
@@ -175,7 +176,8 @@ MOBI 放进 `documents/`，Kindle 原生阅读器直接打开；同时对外开 
 按顺序做，前四步是环境、后一步是本仓库的备份：
 
 1. **越狱**：按 [docs/操作清单.md](docs/操作清单.md) 走一遍 LanguageBreak + hotfix（K8 需要先降级到可越狱固件，清单里有记录）
-2. **装 KUAL 与 MRPI**：把 MRPI 丢到根目录跑一次 `;log mrpi`，KUAL 解压到根目录并在 `extensions/` 出现菜单
+2. **装 KUAL**：解压到根目录，跑一次 `;log mrpi` 注册菜单（MRPI 与 MKK 都在第 5 步由脚本一起推，
+   没有 MKK 的 `developer.keystore`，KUAL 点了不会起）
 3. **装 python3 与 KOReader**：kindle-python `0.15.N r18981` → `/mnt/us/python3`；KOReader → `/mnt/us/koreader`
 4. **OTA 封堵**：KUAL →「OTA 封锁」→「1. 三层封堵」（封完仍可随时恢复）
 5. **推回本仓库的备份**（USB 连电脑，盘符按实际改）：
@@ -185,9 +187,13 @@ python tools/restore_to_kindle.py D:// --dry-run   # 先看会写哪些
 python tools/restore_to_kindle.py D://            # 真推
 ```
 
-这一步会写 `/mnt/us/tnd`（下载器代码 + 书单）、`/mnt/us/extensions/{tomato-reader,wifi-transfer,
-koreader,MRInstaller,KPPfix,OTAblock}`。推完拔线、在 Kindle 上 **KUAL →「番茄阅读」→「启动服务」**，
-书会按 `data/meta.json` 里的书单自己重新下（章节缓存不备份）。
+这一步会写 `/mnt/us/tnd`（下载器代码 + 书单）、`/mnt/us/mkk`（KUAL 依赖）、
+`/mnt/us/extensions/{tomato-reader,wifi-transfer,koreader,MRInstaller,KPPfix,OTAblock}`，
+共 49 个文件。若提示 `Permission denied`，先在 KUAL 里「停止服务」、拔线重插再跑（脚本会退而
+删掉重建，FAT32 上能绕过设备端的占用）。
+
+推完拔线，在 Kindle 上 **KUAL →「番茄阅读」→「启动服务」**，书会按 `data/meta.json` 里的书单
+自己重新下（章节缓存不备份）。
 
 > `data/device.json` 不在备份里：首次启动会重新注册一个设备号。原来那个设备号当天下载过猛被
 > 服务端记了长惩罚，换新的反而更干净。
