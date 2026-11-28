@@ -52,8 +52,10 @@ MEM_AFTER=$(free 2>/dev/null | awk '/Mem:/{print "total=" $2 " used=" $3 " free=
 echo "========================================"
 if [ -z "$AFTER" ]; then
   echo "番茄阅读服务已停止，进程已释放"
+  show "TND service: STOPPED" "process released"
 else
   echo "注意：仍有残留进程，见 tnd/service-status.txt"
+  show "TND ERROR: still running" "PID: $AFTER"
 fi
 echo "========================================"
 exit 0

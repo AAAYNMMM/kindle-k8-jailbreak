@@ -7,17 +7,23 @@
 				{
 					"name": "1. 启动 / 重启阅读服务",
 					"priority": 1,
-					"action": "bin/start.sh"
+					"action": "bin/start.sh",
+					"exitmenu": false,
+					"status": false
 				},
 				{
 					"name": "2. 停止服务",
 					"priority": 2,
-					"action": "bin/stop.sh"
+					"action": "bin/stop.sh",
+					"exitmenu": false,
+					"status": false
 				},
 				{
 					"name": "3. 查看状态",
 					"priority": 3,
-					"action": "bin/status.sh"
+					"action": "bin/status.sh",
+					"exitmenu": false,
+					"status": false
 				}
 			]
 		}

@@ -54,10 +54,12 @@ while [ $i -lt 12 ]; do
     if [ "$WAS_RUN" = "1" ]; then
       echo "番茄阅读服务已重启，新代码生效"
       echo "打开 KOReader，重新进入 OPDS 目录即可"
+      show "TND service: RESTARTED" "OPDS: 127.0.0.1:8080"
     else
       echo "番茄阅读服务已启动"
       echo "KOReader: OPDS 目录 -> 番茄阅读"
       [ -n "$IP" ] && echo "本机地址: http://$IP:8080"
+      show "TND service: STARTED" "OPDS: 127.0.0.1:8080" "${IP:+IP $IP:8080}"
     fi
     echo "========================================"
     exit 0
@@ -65,8 +67,10 @@ while [ $i -lt 12 ]; do
   if ! kill -0 "$(cat "$PID" 2>/dev/null)" 2>/dev/null; then
     echo "【失败】服务进程退出了，日志末尾："
     tail -5 "$LOG" 2>/dev/null
+    show "TND service: FAILED" "see tnd/tnd.log"
     exit 1
   fi
 done
 
 echo "服务已拉起，但 12 秒内没等到就绪，请查看 $TND/tnd.log"
+show "TND service: NOT READY" "see tnd/tnd.log"

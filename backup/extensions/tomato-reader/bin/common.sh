@@ -4,12 +4,22 @@
 
 TND=/mnt/us/tnd
 
-# show 标题 行1 行2 行3 —— 清屏后逐行打印（eips 不可用则静默跳过）
+# show 多行消息：优先用 KUAL 自带的 screen_msg（$KUAL 1），它会显示在 KUAL 界面的
+# 报告区、不会被菜单覆盖；没有 KUAL 环境（比如手动执行脚本）时退回 eips。
+# 注意 KUAL2 不捕获 stdout，所以想让人看到结果必须走 $KUAL 1，echo 是没用的。
 show() {
+  if [ -n "$KUAL" ]; then
+    msg="$1"; shift
+    for l in "$@"; do
+      msg=$(printf '%s\n%s' "$msg" "$l")
+    done
+    $KUAL 1 "$msg" 2>/dev/null
+    return 0
+  fi
   command -v eips >/dev/null 2>&1 || return 0
+  title="$1"; shift
   eips -c 2>/dev/null
-  eips 2 3 "$1" 2>/dev/null
-  shift
+  eips 2 3 "$title" 2>/dev/null
   r=6
   for l in "$@"; do
     eips 2 $r "$l" 2>/dev/null

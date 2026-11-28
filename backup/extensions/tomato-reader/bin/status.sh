@@ -1,5 +1,5 @@
 #!/bin/sh
-# 状态：既写到 /mnt/us/tnd/report-status.txt，也打印到屏幕（KUAL 输出页直接可见）。
+# 状态：写完整报告到 report-status.txt，同时用 KUAL screen_msg 在屏幕报告区显示核心结果。
 EXT=/mnt/us/extensions/tomato-reader
 . "$EXT/bin/common.sh"
 
@@ -9,6 +9,8 @@ OUT=/mnt/us/tnd/report-status.txt
 # 进程与内存快照（用 ps 实查，比只看 pid 文件更准）
 PROCS=$(ps 2>/dev/null | grep "[r]eader.py" | awk '{print "pid="$1" rss="$4"KB"}')
 MEM=$(free 2>/dev/null | awk '/Mem:/{print "total="$2"KB used="$3"KB free="$4"KB"}')
+FREEMEM=$(free 2>/dev/null | awk '/Mem:/{print $4}')
+CACHED=$(ls "$TND/data/cache" 2>/dev/null | wc -l)
 
 {
   echo "=== 番茄阅读服务状态 ==="
@@ -34,7 +36,7 @@ MEM=$(free 2>/dev/null | awk '/Mem:/{print "total="$2"KB used="$3"KB free="$4"KB
   echo
   echo "--- 缓存 ---"
   if [ -d "$TND/data/cache" ]; then
-    echo "已缓存章节: $(ls "$TND/data/cache" 2>/dev/null | wc -l)"
+    echo "已缓存章节: $CACHED"
     du -sh "$TND/data" 2>/dev/null
   else
     echo "无缓存"
@@ -51,7 +53,12 @@ MEM=$(free 2>/dev/null | awk '/Mem:/{print "total="$2"KB used="$3"KB free="$4"KB
   tail -20 "$TND/tnd.log" 2>/dev/null || echo "(无日志)"
 } > "$OUT" 2>&1
 
-# 同样内容也打到 stdout，KUAL 会直接显示在输出页，不用去翻文件。
+# 屏幕报告区显示核心结果（ASCII，保证能显示出来）
+if [ -n "$PROCS" ]; then
+  show "TND service: RUNNING" "mem free: ${FREEMEM} KB" "cached: ${CACHED} ch"
+else
+  show "TND service: STOPPED" "mem free: ${FREEMEM} KB" "cached: ${CACHED} ch"
+fi
+
+# stdout 也打印完整报告（手动 ssh 执行时可见；KUAL 下虽不显示，但无副作用）
 cat "$OUT"
-echo
-echo "以上状态已存到 tnd/report-status.txt"
