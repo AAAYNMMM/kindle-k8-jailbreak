@@ -18,7 +18,7 @@ show() {
     "$_kual" 1 "$msg" 2>/dev/null
     # KUAL 报告区消息没有关闭按钮、也不会自动清除，只能等下次整屏重绘才会消失。
     # 这里延时后主动清空报告区，让结果显示几秒后自动消失，不必再手动点菜单项。
-    ( sleep 7; "$_kual" 1 " " 2>/dev/null ) >/dev/null 2>&1 &
+    ( sleep 3; "$_kual" 1 " " 2>/dev/null ) >/dev/null 2>&1 &
     return 0
   fi
   command -v eips >/dev/null 2>&1 || return 0
