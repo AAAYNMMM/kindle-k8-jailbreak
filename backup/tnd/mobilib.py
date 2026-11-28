@@ -73,7 +73,12 @@ def _exth(pairs):
 
 def _record0(title, author, uid, n_text, text_len, last_text_rec, lang_name):
     """record0：PalmDOC(16) + MOBI(232) + EXTH + 书名。"""
-    exth = _exth([(100, author), (503, title), (504, lang_name), (501, "EBOK")])
+    # EXTH 524 才是语言（Calibre/kindlegen 都用这个）；504 是另一个字段，
+    # 写成 504 会让 Kindle 索引器读不到 zh，配合下面非 ASCII 的 PalmDB name
+    # 就会导致书放进 documents 却不在图书馆显示。
+    # 100=作者 503=书名 501=EBOK，105=标题再写一份，兼容只读 105 的老固件。
+    exth = _exth([(100, author), (503, title), (105, title),
+                  (524, lang_name), (501, "EBOK")])
     name = title.encode("utf-8")
     full_off = 16 + MOBI_HDR_LEN + len(exth)
 
@@ -87,9 +92,12 @@ def _record0(title, author, uid, n_text, text_len, last_text_rec, lang_name):
     struct.pack_into(">I", rec, m + 12, 65001)            # 0x0C UTF-8
     struct.pack_into(">I", rec, m + 16, uid & 0xFFFFFFFF)  # 0x10 unique id
     struct.pack_into(">I", rec, m + 20, 6)                # 0x14 file version
-    # 0x18..0x40：orth/inflection/index names/keys/extra0-5/first non-book 全部无
-    for k in range(24, 68, 4):
+    # 0x18..0x3C：orth/inflection/index names/keys/extra0-5 全部无
+    for k in range(24, 64, 4):
         struct.pack_into(">I", rec, m + k, 0xFFFFFFFF)
+    # 0x40 first non-book：Calibre/kindlegen 都填「记录总数」，不是 0xFFFFFFFF。
+    # 写最大值时 Kindle 索引器会把整本当作索引记录跳过 —— 图书馆里就不显示。
+    struct.pack_into(">I", rec, m + 64, n_text + 1)
     struct.pack_into(">II", rec, m + 68, full_off, len(name))
     struct.pack_into(">III", rec, m + 76, LOCALE_ZH, LOCALE_ZH, LOCALE_ZH)
     struct.pack_into(">I", rec, m + 88, 6)                # 0x58 min version
@@ -112,7 +120,12 @@ def _record0(title, author, uid, n_text, text_len, last_text_rec, lang_name):
 
 def _palmdb(title, offsets):
     head = bytearray()
-    nb = title.encode("utf-8")[:31]
+    # PalmDB 头部的 name 字段按规范是 Latin-1/ASCII，Kindle 固件拿它做文件名
+    # 与索引键。塞 UTF-8 中文会被截在 multi-byte 中间，文件管理器显示成乱码、
+    # 图书馆也不收。转不成 ASCII 时退成文件 ID，书名仍由 EXTH 503/105 提供。
+    nb = title.encode("ascii", "ignore")[:31]
+    if not nb:
+        nb = ("TND%s" % (offsets[0] if offsets else 0)).encode("ascii")[:31]
     head += nb + b"\x00" * (32 - len(nb))
     head += struct.pack(">HH", 0, 0)
     ts = int(time.time()) & 0xFFFFFFFF

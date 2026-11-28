@@ -488,14 +488,23 @@ def search_books(keyword, page=0):
     more = bool(payload.get("has_more"))
     _log("search %r page=%d -> %d 条 more=%s" % (keyword, page, len(books), more))
 
-    # 顺手把书名/作者/章数记进 meta.json：加进书架后断网也能显示中文名
+    # 顺手把搜索到的完整信息记进 meta.json：详情页点开时断网也能看到简介，
+    # 不再只留书名作者章数三个字段（旧版详情页因此只剩「下载」按钮，像没内容）。
     if books:
         all_meta = load_json(META_FILE, {}) or {}
         for b in books:
             if b["total"]:
-                all_meta[b["id"]] = {"id": b["id"], "name": b["name"],
-                                     "author": b["author"], "total": b["total"]}
-                _meta_cache[b["id"]] = all_meta[b["id"]]
+                old = all_meta.get(b["id"]) or {}
+                rec = {"id": b["id"], "name": b["name"],
+                       "author": b["author"], "total": b["total"]}
+                for k in ("words", "score", "done", "category", "abstract"):
+                    if b.get(k):
+                        rec[k] = b[k]
+                # 已经下过的书，目录章数以本地为准，别被搜索页的旧数字盖掉
+                if old.get("total") and old.get("name") == b["name"]:
+                    rec["total"] = old["total"]
+                all_meta[b["id"]] = rec
+                _meta_cache[b["id"]] = rec
         try:
             save_json(META_FILE, all_meta)
         except Exception:
@@ -924,7 +933,9 @@ def _maybe_compact(book_id, first_target, state):
 def _snapshot_epub(book_id, upto=None):
     """把前 upto 章打成 EPUB，落到 data/epub/<id>_full.epub（OPDS「整本」下载用）。
 
-    documents 里不再落 epub，只放 MOBI6：一本书在书库里只出现一次，追更也少写一份包。
+    documents 里同时放 EPUB 和 MOBI：Kindle 原生只认 MOBI，KOReader 只认 EPUB，
+    两边各看各的一份，书库里不会重复。以前只放 MOBI，KOReader 的书库和文件
+    管理器里就看不到这些书、点开还报「不支持的格式」。
     整本齐了（upto == total）才打，所以日常追更这一步直接跳过。
 
     有新增章节且旧文件完好时走「原地追加」：旧章节字节一个不动，只把新章接在
@@ -941,11 +952,11 @@ def _snapshot_epub(book_id, upto=None):
               for i, c in enumerate(chapters[:upto])]
 
     targets = []
-    # documents 里只放 MOBI（Kindle 自带阅读器直接读）；EPUB 只留在 data/epub 给
-    # OPDS「整本」下载，而且整本齐了才打——省掉每次追更多写一份 2MB+ 的包
-    _drop_legacy_epub(meta["name"])
+    # 整本齐了才打 EPUB：日常追更多写一份 2MB+ 的包没意义。
+    # documents 里那份和 data/epub 内容相同，靠复制而不是重新排版。
     if upto >= total:
         targets.append(full_path(book_id))
+        targets.append(doc_path(meta["name"]))
     if not targets:
         return upto, total
 
@@ -1262,6 +1273,36 @@ def opds_root(base):
                  base + "/opds/search?q={searchTerms}")
 
 
+def _fill_meta_from_search(book_id, meta):
+    """老版本搜索时 meta 只存了书名作者章数，简介等还在 search 缓存里。
+    这里按书号回填一次并落盘，详情页不用联网也能把书介绍全。"""
+    if all(meta.get(k) for k in ("abstract", "words", "score", "category")):
+        return meta
+    for fn in os.listdir(SEARCH_DIR):
+        if not fn.endswith(".json"):
+            continue
+        try:
+            d = load_json(os.path.join(SEARCH_DIR, fn)) or {}
+        except Exception:
+            continue
+        for b in (d.get("books") or []):
+            if str(b.get("id")) != str(book_id):
+                continue
+            for k in ("words", "score", "done", "category", "abstract"):
+                if b.get(k) and not meta.get(k):
+                    meta[k] = b[k]
+            if meta.get("abstract"):
+                all_meta = load_json(META_FILE, {}) or {}
+                all_meta[str(book_id)] = meta
+                _meta_cache[str(book_id)] = meta
+                try:
+                    save_json(META_FILE, all_meta)
+                except Exception:
+                    pass
+                return meta
+    return meta
+
+
 def opds_book(base, book_id):
     try:
         m = book_meta(book_id)
@@ -1269,11 +1310,33 @@ def opds_book(base, book_id):
     except Exception as exc:
         _log("opds/book 失败 %s: %s" % (book_id, exc))
         return opds_root_error(base, "拉目录失败：%s（先确认 Wi-Fi 已连接）" % exc)
+    m = _fill_meta_from_search(book_id, m)
     total = len(chapters) or m["total"]
     if not total:
         return opds_root_error(base, "目录为空，检查 Wi-Fi 或书号是否正确")
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     entries = []
+
+    # 书本身的信息：作者 / 字数 / 评分 / 分类 / 简介。
+    # 单独做一个不含链接的 entry —— KOReader 点开书就能先读到「这是什么书」，
+    # 再往下才是下载动作。以前这里只有下载按钮，看着就像「没详情」。
+    bits = []
+    if m.get("author"):
+        bits.append("作者：" + m["author"])
+    if m.get("words"):
+        bits.append("%.1f 万字" % (m["words"] / 10000.0))
+    if m.get("score") and m["score"] not in ("0", "0.0"):
+        bits.append("评分：" + m["score"])
+    if m.get("category"):
+        bits.append(m["category"])
+    bits.append("共 %d 章" % total)
+    detail = " · ".join(bits)
+    if m.get("abstract"):
+        detail += "\n" + m["abstract"]
+    entries.append(
+        '<entry><title>%s</title><id>urn:tnd:info:%s</id><updated>%s</updated>'
+        '<content type="text">%s</content></entry>'
+        % (html.escape(m["name"] or book_id), book_id, now, html.escape(detail)))
     ws = warm_state(book_id)
     have = int(ws.get("done") or 0)
     snap = int(ws.get("snap_upto") or 0)
@@ -1297,7 +1360,7 @@ def opds_book(base, book_id):
         entries.append(
             '<entry><title>整本 EPUB（给 KOReader 或转格式用）</title>'
             '<id>urn:tnd:full:%s</id><updated>%s</updated>'
-            '<content type="text">documents 里那份是 .mobi，这个另存一份 epub，约 %d 章</content>'
+            '<content type="text">给 KOReader 用（它不认 MOBI）；documents 里已经放了一份同名 epub，约 %d 章</content>'
             '<link rel="http://opds-spec.org/acquisition" '
             'href="%s/epub?book=%s&amp;full=1" type="application/epub+zip"/></entry>'
             % (book_id, now, total, base, book_id))
@@ -1310,7 +1373,8 @@ def opds_book(base, book_id):
             'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
             % (book_id, now, base, book_id))
     return _atom(m["name"], "%s/opds/book?book=%s" % (base, book_id),
-                 entries, "共 %d 章 · 下载后书库里有 EPUB 和 MOBI 两种" % total)
+                 entries, "共 %d 章 · 下载后书库里出现 MOBI，Kindle 自带阅读器直接看" % total,
+                 base + "/opds/search?q={searchTerms}")
 
 
 def opds_warm(base, book_id):
