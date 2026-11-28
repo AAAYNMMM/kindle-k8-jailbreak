@@ -9,24 +9,24 @@
 					"priority": 1,
 					"action": "bin/start.sh",
 					"exitmenu": false,
-					"refresh": true,
-					"status": false
+					"status": false,
+					"date": true
 				},
 				{
 					"name": "2. 停止服务",
 					"priority": 2,
 					"action": "bin/stop.sh",
 					"exitmenu": false,
-					"refresh": true,
-					"status": false
+					"status": false,
+					"date": true
 				},
 				{
 					"name": "3. 查看状态",
 					"priority": 3,
 					"action": "bin/status.sh",
 					"exitmenu": false,
-					"refresh": true,
-					"status": false
+					"status": false,
+					"date": true
 				}
 			]
 		}
