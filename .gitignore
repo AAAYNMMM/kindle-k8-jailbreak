@@ -21,3 +21,11 @@ metadata.calibre
 Thumbs.db
 __pycache__/
 *.pyc
+
+# 番茄阅读：设备身份、章节缓存、成书都不入库
+backup/tnd/data/device.json
+backup/tnd/data/cache/
+backup/tnd/data/epub/
+backup/tnd/data/xhtml/
+backup/tnd/data/warm/
+backup/tnd/config/device.json

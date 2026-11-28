@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<extension>
+	<information>
+		<name>WiFi Transfer</name>
+		<version>1.2.0-k8</version>
+		<author>mzlogin / k8 port</author>
+		<id>wifi-transfer</id>
+	</information>
+	<menus>
+		<menu type="json" dynamic="true">menu.json</menu>
+	</menus>
+</extension>

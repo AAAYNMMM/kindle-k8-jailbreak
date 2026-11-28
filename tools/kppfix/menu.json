@@ -1,7 +1,7 @@
 {
 	"items": [
 		{
-			"name": "去掉「必须注册」弹窗 / KPP popup",
+			"name": "去掉「必须注册」弹窗 (KPP)",
 			"priority": 1,
 			"items": [
 				{
@@ -11,27 +11,39 @@
 					"exitmenu": true
 				},
 				{
-					"name": "1. 提取原始文件（已完成）",
+					"name": "1. 开机测试 · 官方补丁（重启生效，再开一次机自动还原）",
 					"priority": 1,
-					"action": "bin/extract.sh",
+					"action": "bin/switch.sh boottest regpatch",
 					"exitmenu": true
 				},
 				{
-					"name": "2. 开机测试（重启生效，再开机自动还原）",
+					"name": "1b. 开机测试 · 保守版（只改 IsDeviceRegistered）",
+					"priority": 11,
+					"action": "bin/switch.sh boottest regtrue",
+					"exitmenu": true
+				},
+				{
+					"name": "2. 永久应用 · 官方补丁（写入系统分区）",
 					"priority": 2,
-					"action": "bin/boottest.sh",
+					"action": "bin/switch.sh apply regpatch",
 					"exitmenu": true
 				},
 				{
-					"name": "3. 永久应用（写入系统分区）",
+					"name": "2b. 永久应用 · 保守版",
+					"priority": 21,
+					"action": "bin/switch.sh apply regtrue",
+					"exitmenu": true
+				},
+				{
+					"name": "3. 还原原版（出问题点这个）",
 					"priority": 3,
-					"action": "bin/apply.sh",
+					"action": "bin/switch.sh restore",
 					"exitmenu": true
 				},
 				{
-					"name": "4. 还原原版",
+					"name": "4. 导出诊断日志（不重启）",
 					"priority": 4,
-					"action": "bin/restore.sh",
+					"action": "bin/diag.sh",
 					"exitmenu": true
 				}
 			]

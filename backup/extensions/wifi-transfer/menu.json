@@ -1,0 +1,34 @@
+{
+	"items": [
+		{
+			"name": "WiFi 传书",
+			"priority": 3,
+			"items": [
+				{
+					"name": "1. 开始传书（启动服务，屏幕显示网址）",
+					"priority": 1,
+					"action": "bin/wifi.sh start",
+					"exitmenu": true
+				},
+				{
+					"name": "2. 停止服务",
+					"priority": 2,
+					"action": "bin/wifi.sh stop",
+					"exitmenu": true
+				},
+				{
+					"name": "3. 查看状态",
+					"priority": 3,
+					"action": "bin/wifi.sh status",
+					"exitmenu": true
+				},
+				{
+					"name": "4. 环境检查（python3 有没有装）",
+					"priority": 4,
+					"action": "bin/wifi.sh check",
+					"exitmenu": true
+				}
+			]
+		}
+	]
+}

@@ -31,7 +31,7 @@ if command -v eips >/dev/null 2>&1; then
         eips 2 6  "OK  size: $SZ"
         eips 2 8  "md5:"
         eips 2 10 "$MD5"
-        eips 2 14 "Now plug USB and read"
+        eips 2 14 "Now plug USB and open"
         eips 2 16 "extensions\\KPPfix\\extract.log"
     else
         eips 2 6  "FAILED - file not found"

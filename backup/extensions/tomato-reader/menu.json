@@ -1,0 +1,28 @@
+{
+	"items": [
+		{
+			"name": "番茄阅读",
+			"priority": 2,
+			"items": [
+				{
+					"name": "1. 启动 / 重启阅读服务",
+					"priority": 1,
+					"action": "bin/start.sh",
+					"exitmenu": true
+				},
+				{
+					"name": "2. 停止服务",
+					"priority": 2,
+					"action": "bin/stop.sh",
+					"exitmenu": true
+				},
+				{
+					"name": "3. 查看状态",
+					"priority": 3,
+					"action": "bin/status.sh",
+					"exitmenu": true
+				}
+			]
+		}
+	]
+}
