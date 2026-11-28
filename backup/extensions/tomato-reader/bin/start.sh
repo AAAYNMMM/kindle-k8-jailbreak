@@ -3,37 +3,25 @@
 EXT=/mnt/us/extensions/tomato-reader
 . "$EXT/bin/common.sh"
 
-PID=/var/tmp/tnd.pid
 LOG=$TND/tnd.log
 
-stop_running() {
-  P=$(cat "$PID" 2>/dev/null)
-  [ -n "$P" ] && kill "$P" 2>/dev/null
-  sleep 1
-  [ -n "$P" ] && kill -9 "$P" 2>/dev/null
-  # 兜底：清掉可能残留的 reader.py 进程
-  for p in $(ps 2>/dev/null | grep "[r]eader.py" | awk '{print $1}'); do
-    kill -9 "$p" 2>/dev/null
-  done
-  rm -f "$PID"
-  sleep 1
-}
-
 WAS_RUN=0
-if [ -f "$PID" ] && kill -0 "$(cat "$PID" 2>/dev/null)" 2>/dev/null; then
+if tnd_running; then
   WAS_RUN=1
   echo "检测到旧进程，正在重启…（约 3 秒）"
-  stop_running
+  tnd_kill
+  sleep 1
 else
   echo "正在启动服务…（最多等 12 秒）"
 fi
 
 if [ ! -f "$TND/reader.py" ]; then
   echo "【失败】部署不完整：找不到 $TND/reader.py"
+  show "TND service: FAILED" "missing tnd/reader.py"
   exit 1
 fi
 
-rm -f "$PID"
+rm -f "$TND_PIDFILE"
 : > "$LOG"
 
 if command -v setsid >/dev/null 2>&1; then
@@ -41,7 +29,7 @@ if command -v setsid >/dev/null 2>&1; then
 else
   nohup "$TND/run.sh" >> "$LOG" 2>&1 < /dev/null &
 fi
-echo $! > "$PID"
+echo $! > "$TND_PIDFILE"
 
 # 最多等 12 秒，出现 listening 就算起来（首次可能要注册设备）
 i=0
@@ -64,7 +52,7 @@ while [ $i -lt 12 ]; do
     echo "========================================"
     exit 0
   fi
-  if ! kill -0 "$(cat "$PID" 2>/dev/null)" 2>/dev/null; then
+  if ! kill -0 "$(cat "$TND_PIDFILE" 2>/dev/null)" 2>/dev/null; then
     echo "【失败】服务进程退出了，日志末尾："
     tail -5 "$LOG" 2>/dev/null
     show "TND service: FAILED" "see tnd/tnd.log"

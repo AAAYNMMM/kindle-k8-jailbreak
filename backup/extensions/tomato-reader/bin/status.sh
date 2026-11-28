@@ -3,11 +3,15 @@
 EXT=/mnt/us/extensions/tomato-reader
 . "$EXT/bin/common.sh"
 
-PID=/var/tmp/tnd.pid
 OUT=/mnt/us/tnd/report-status.txt
 
-# 进程与内存快照（用 ps 实查，比只看 pid 文件更准）
-PROCS=$(ps 2>/dev/null | grep "[r]eader.py" | awk '{print "pid="$1" rss="$4"KB"}')
+# 用统一的进程检测（PID 文件 + kill -0 为主），报告文件与屏幕显示共用同一结论。
+if tnd_running; then
+  RUNNING=1
+else
+  RUNNING=0
+fi
+
 MEM=$(free 2>/dev/null | awk '/Mem:/{print "total="$2"KB used="$3"KB free="$4"KB"}')
 FREEMEM=$(free 2>/dev/null | awk '/Mem:/{print $4}')
 CACHED=$(ls "$TND/data/cache" 2>/dev/null | wc -l)
@@ -17,18 +21,15 @@ CACHED=$(ls "$TND/data/cache" 2>/dev/null | wc -l)
   date
   echo
   echo "--- 进程 ---"
-  if [ -n "$PROCS" ]; then
-    echo "运行中："
-    echo "$PROCS"
-  elif [ -f "$PID" ] && kill -0 "$(cat "$PID")" 2>/dev/null; then
-    echo "运行中 (pid $(cat "$PID"))"
+  if [ "$RUNNING" = "1" ]; then
+    echo "运行中 (pid $TND_PID)"
   else
     echo "未运行（reader.py 进程不存在）"
   fi
   echo "内存   : $MEM"
   echo
   echo "--- 网络 ---"
-  if [ -n "$PROCS" ] || { [ -f "$PID" ] && kill -0 "$(cat "$PID")" 2>/dev/null; }; then
+  if [ "$RUNNING" = "1" ]; then
     echo "地址   : http://127.0.0.1:8080"
     echo "本机 IP（同一 WiFi 下其他设备也能访问）："
     ifconfig 2>/dev/null | grep "inet addr" | grep -v "127.0.0.1" | head -3
@@ -53,9 +54,9 @@ CACHED=$(ls "$TND/data/cache" 2>/dev/null | wc -l)
   tail -20 "$TND/tnd.log" 2>/dev/null || echo "(无日志)"
 } > "$OUT" 2>&1
 
-# 屏幕报告区显示核心结果（ASCII，保证能显示出来）
-if [ -n "$PROCS" ]; then
-  show "TND service: RUNNING" "mem free: ${FREEMEM} KB" "cached: ${CACHED} ch"
+# 屏幕报告区显示核心结果（ASCII，保证能显示出来），与报告文件同一结论。
+if [ "$RUNNING" = "1" ]; then
+  show "TND service: RUNNING" "pid: $TND_PID" "mem free: ${FREEMEM} KB" "cached: ${CACHED} ch"
 else
   show "TND service: STOPPED" "mem free: ${FREEMEM} KB" "cached: ${CACHED} ch"
 fi

@@ -3,37 +3,28 @@
 EXT=/mnt/us/extensions/tomato-reader
 . "$EXT/bin/common.sh"
 
-PID=/var/tmp/tnd.pid
-STOPPED=0
 STATUS=$TND/service-status.txt
 
-# 停止前快照
-BEFORE=$(ps 2>/dev/null | grep "[r]eader.py" | awk '{print $1}' | tr '\n' ' ')
+# 停止前快照（用统一检测，PID 文件为主，ps 兜底）
+if tnd_running; then
+  BEFORE="$TND_PID"
+else
+  BEFORE=""
+fi
 MEM_BEFORE=$(free 2>/dev/null | awk '/Mem:/{print "total=" $2 " used=" $3 " free=" $4}')
 
 echo "正在停止服务…"
 
-if [ -f "$PID" ]; then
-  P=$(cat "$PID" 2>/dev/null)
-  if kill -0 "$P" 2>/dev/null; then
-    kill "$P" 2>/dev/null
-    sleep 1
-    kill -9 "$P" 2>/dev/null
-    STOPPED=1
-  fi
-  rm -f "$PID"
-fi
-
-# 兜底：清掉可能残留的 reader.py 进程
-for p in $(ps 2>/dev/null | grep "[r]eader.py" | awk '{print $1}'); do
-  kill -9 "$p" 2>/dev/null
-  STOPPED=1
-done
+tnd_kill
 
 # 等 2 秒让进程真正退出、内存归还
 sleep 2
 
-AFTER=$(ps 2>/dev/null | grep "[r]eader.py" | awk '{print $1}' | tr '\n' ' ')
+if tnd_running; then
+  AFTER="$TND_PID"
+else
+  AFTER=""
+fi
 MEM_AFTER=$(free 2>/dev/null | awk '/Mem:/{print "total=" $2 " used=" $3 " free=" $4}')
 
 {
