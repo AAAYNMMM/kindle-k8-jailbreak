@@ -1,5 +1,5 @@
 #!/bin/sh
-# 状态写入 /mnt/us/tnd/report-status.txt
+# 状态：既写到 /mnt/us/tnd/report-status.txt，也打印到屏幕（KUAL 输出页直接可见）。
 EXT=/mnt/us/extensions/tomato-reader
 . "$EXT/bin/common.sh"
 
@@ -39,4 +39,7 @@ OUT=/mnt/us/tnd/report-status.txt
   tail -20 "$TND/tnd.log" 2>/dev/null || echo "(无日志)"
 } > "$OUT" 2>&1
 
-show "状态已写入" "tnd/report-status.txt"
+# 同样内容也打到 stdout，KUAL 会直接显示在输出页，不用去翻文件。
+cat "$OUT"
+echo
+echo "以上状态已存到 tnd/report-status.txt"

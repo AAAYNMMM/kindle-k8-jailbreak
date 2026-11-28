@@ -6,6 +6,8 @@ EXT=/mnt/us/extensions/tomato-reader
 PID=/var/tmp/tnd.pid
 STOPPED=0
 
+show "正在停止…" "请稍等"
+
 if [ -f "$PID" ]; then
   P=$(cat "$PID" 2>/dev/null)
   if kill -0 "$P" 2>/dev/null; then
@@ -23,9 +25,13 @@ for p in $(ps 2>/dev/null | grep "[r]eader.py" | awk '{print $1}'); do
   STOPPED=1
 done
 
+echo "========================================"
 if [ "$STOPPED" = "1" ]; then
-  show "番茄阅读服务已停止"
+  echo "番茄阅读服务已停止"
+  echo "现在可以安全弹出 USB / 关机"
 else
-  show "服务本来就没在跑"
+  echo "服务本来就没在运行"
 fi
+echo "========================================"
+show "服务已停止" "可安全弹出 USB"
 exit 0
