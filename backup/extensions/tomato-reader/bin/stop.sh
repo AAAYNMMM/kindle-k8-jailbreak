@@ -6,7 +6,7 @@ EXT=/mnt/us/extensions/tomato-reader
 PID=/var/tmp/tnd.pid
 STOPPED=0
 
-show "正在停止…" "请稍等"
+echo "正在停止服务…"
 
 if [ -f "$PID" ]; then
   P=$(cat "$PID" 2>/dev/null)
@@ -33,5 +33,4 @@ else
   echo "服务本来就没在运行"
 fi
 echo "========================================"
-show "服务已停止" "可安全弹出 USB"
 exit 0

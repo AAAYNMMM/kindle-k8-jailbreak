@@ -22,15 +22,14 @@ stop_running() {
 WAS_RUN=0
 if [ -f "$PID" ] && kill -0 "$(cat "$PID" 2>/dev/null)" 2>/dev/null; then
   WAS_RUN=1
-  show "正在重启…" "检测到旧进程，稍等约 3 秒"
+  echo "检测到旧进程，正在重启…（约 3 秒）"
   stop_running
 else
-  show "正在启动…" "请稍等，最多 12 秒"
+  echo "正在启动服务…（最多等 12 秒）"
 fi
 
 if [ ! -f "$TND/reader.py" ]; then
   echo "【失败】部署不完整：找不到 $TND/reader.py"
-  show "部署不完整" "缺少 reader.py"
   exit 1
 fi
 
@@ -61,20 +60,13 @@ while [ $i -lt 12 ]; do
       [ -n "$IP" ] && echo "本机地址: http://$IP:8080"
     fi
     echo "========================================"
-    if [ "$WAS_RUN" = "1" ]; then
-      show "已重启（新代码生效）" "KOReader 重新进 OPDS"
-    else
-      show "已启动" "KOReader: OPDS 目录 → 番茄" "${IP:+本机 IP $IP:8080}"
-    fi
     exit 0
   fi
   if ! kill -0 "$(cat "$PID" 2>/dev/null)" 2>/dev/null; then
     echo "【失败】服务进程退出了，日志末尾："
     tail -5 "$LOG" 2>/dev/null
-    show "启动失败" "详见 $TND/tnd.log"
     exit 1
   fi
 done
 
 echo "服务已拉起，但 12 秒内没等到就绪，请查看 $TND/tnd.log"
-show "已拉起但未就绪" "看 $TND/tnd.log"
