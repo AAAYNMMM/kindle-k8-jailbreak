@@ -6,18 +6,30 @@ EXT=/mnt/us/extensions/tomato-reader
 PID=/var/tmp/tnd.pid
 OUT=/mnt/us/tnd/report-status.txt
 
+# 进程与内存快照（用 ps 实查，比只看 pid 文件更准）
+PROCS=$(ps 2>/dev/null | grep "[r]eader.py" | awk '{print "pid="$1" rss="$4"KB"}')
+MEM=$(free 2>/dev/null | awk '/Mem:/{print "total="$2"KB used="$3"KB free="$4"KB"}')
+
 {
   echo "=== 番茄阅读服务状态 ==="
   date
   echo
-  if [ -f "$PID" ] && kill -0 "$(cat "$PID")" 2>/dev/null; then
-    echo "服务   : 运行中 (pid $(cat "$PID"))"
-    echo "地址   : http://127.0.0.1:8080"
-    echo
-    echo "--- 本机 IP（同一 WiFi 下其他设备也能访问）---"
-    ifconfig 2>/dev/null | grep "inet addr" | grep -v "127.0.0.1" | head -3
+  echo "--- 进程 ---"
+  if [ -n "$PROCS" ]; then
+    echo "运行中："
+    echo "$PROCS"
+  elif [ -f "$PID" ] && kill -0 "$(cat "$PID")" 2>/dev/null; then
+    echo "运行中 (pid $(cat "$PID"))"
   else
-    echo "服务   : 未运行"
+    echo "未运行（reader.py 进程不存在）"
+  fi
+  echo "内存   : $MEM"
+  echo
+  echo "--- 网络 ---"
+  if [ -n "$PROCS" ] || { [ -f "$PID" ] && kill -0 "$(cat "$PID")" 2>/dev/null; }; then
+    echo "地址   : http://127.0.0.1:8080"
+    echo "本机 IP（同一 WiFi 下其他设备也能访问）："
+    ifconfig 2>/dev/null | grep "inet addr" | grep -v "127.0.0.1" | head -3
   fi
   echo
   echo "--- 缓存 ---"
