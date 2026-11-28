@@ -1229,12 +1229,14 @@ def opds_search(base, keyword, page=0):
         if b["abstract"]:
             desc += "\n" + b["abstract"]
         mark = "✓ " if b["id"] in shelf else "＋ "
+        s_author = ('<author><name>%s</name></author>' % html.escape(b["author"])) \
+            if b["author"] else ""
         entries.append(
-            '<entry><title>%s%s</title><id>urn:tnd:s:%s</id><updated>%s</updated>'
+            '<entry><title>%s%s</title>%s<id>urn:tnd:s:%s</id><updated>%s</updated>'
             '<content type="text">%s</content>'
             '<link rel="subsection" href="%s/opds/book?book=%s&amp;add=1" '
             'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
-            % (mark, html.escape(b["name"]), b["id"], now,
+            % (mark, html.escape(b["name"]), s_author, b["id"], now,
                html.escape(desc), base, b["id"]))
     if not entries:
         entries.append('<entry><title>没找到</title><id>urn:tnd:none</id>'
@@ -1266,13 +1268,15 @@ def opds_root(base):
             desc = "%s · 共 %d 章" % (html.escape(m["author"] or "未知作者"), total)
         else:
             desc = "点进去加载目录（需联网）"
+        r_author = ('<author><name>%s</name></author>'
+                    % html.escape(m["author"])) if m.get("author") else ""
         entries.append(
-            '<entry><title>%s</title><id>urn:tnd:book:%s</id><updated>%s</updated>'
+            '<entry><title>%s</title>%s<id>urn:tnd:book:%s</id><updated>%s</updated>'
             '<content type="text">%s</content>'
             '<link rel="subsection" href="%s/opds/book?book=%s" '
             'type="application/atom+xml;profile=opds-catalog;kind=navigation"/>'
             '</entry>'
-            % (html.escape(name), bid, now, desc, base, bid))
+            % (html.escape(name), r_author, bid, now, desc, base, bid))
     if not entries:
         entries.append('<entry><title>（书架空着）</title><id>urn:tnd:empty</id>'
                        '<updated>%s</updated>'
@@ -1346,12 +1350,23 @@ def opds_book(base, book_id):
     detail = " · ".join(bits)
     if m.get("abstract"):
         detail += "\n" + m["abstract"]
+    # KOReader 的 OPDS 列表只显示「标题 - 作者」，content 要长按才看得到。
+    # 所以把作者/评分/分类直接拼进标题，再补 <author> 标签，一进书页就能看到详情。
+    info_title = m["name"] or book_id
+    if m.get("author"):
+        info_title += " · " + m["author"]
+    if m.get("score") and m["score"] not in ("0", "0.0"):
+        info_title += " · %s 分" % m["score"]
+    if m.get("category"):
+        info_title += " · " + m["category"]
+    info_author = ('<author><name>%s</name></author>' % html.escape(m["author"])) \
+        if m.get("author") else ""
     entries.append(
-        '<entry><title>%s</title><id>urn:tnd:info:%s</id><updated>%s</updated>'
+        '<entry><title>%s</title>%s<id>urn:tnd:info:%s</id><updated>%s</updated>'
         '<content type="text">%s</content>'
         '<link rel="subsection" href="%s/opds/book?book=%s" '
         'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
-        % (html.escape(m["name"] or book_id), book_id, now, html.escape(detail),
+        % (html.escape(info_title), info_author, book_id, now, html.escape(detail),
            base, book_id))
     ws = warm_state(book_id)
     have = int(ws.get("done") or 0)

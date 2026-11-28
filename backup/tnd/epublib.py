@@ -69,8 +69,9 @@ def chapter_bytes(title, text, book_title=""):
 
 
 def _label(book_title, first_title):
-    return "%s（%s）" % (book_title or "未命名",
-                        (first_title or "").split(" ")[0])
+    # dc:title 只写书名本身，不要再拼接首章标题；否则 KOReader/图书馆会把
+    # "书名（第1章）" 当成完整书名显示。
+    return book_title or "未命名"
 
 
 def _spine_parts(titles):

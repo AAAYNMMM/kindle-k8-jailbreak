@@ -101,19 +101,19 @@ def _record0(title, author, uid, n_text, text_len, last_text_rec, lang_name):
     struct.pack_into(">II", rec, m + 68, full_off, len(name))
     struct.pack_into(">III", rec, m + 76, LOCALE_ZH, LOCALE_ZH, LOCALE_ZH)
     struct.pack_into(">I", rec, m + 88, 6)                # 0x58 min version
-    struct.pack_into(">I", rec, m + 92, 0xFFFFFFFF)       # 0x5C first image
+    struct.pack_into(">I", rec, m + 92, n_text + 1)       # 0x5C first image = 记录总数（无图）
     struct.pack_into(">IIII", rec, m + 96, 0, 0, 0, 0)    # huffman 全空
     struct.pack_into(">I", rec, m + 112, 0x50)            # 0x70 EXTH 标志（同 kindlegen）
     struct.pack_into(">IIII", rec, m + 148, 0xFFFFFFFF, 0, 0, 0)  # 无 DRM
-    struct.pack_into(">HH", rec, m + 172, 1, last_text_rec)
-    struct.pack_into(">I", rec, m + 176, 1)
-    struct.pack_into(">I", rec, m + 180, 0xFFFFFFFF)      # FCIS 无
-    struct.pack_into(">I", rec, m + 184, 1)
-    struct.pack_into(">I", rec, m + 188, 0xFFFFFFFF)      # FLIS 无
-    struct.pack_into(">I", rec, m + 192, 1)
-    struct.pack_into(">I", rec, m + 204, 0)
-    struct.pack_into(">I", rec, m + 208, 0xFFFFFFFF)
-    struct.pack_into(">I", rec, m + 212, 0)               # 0xD4 末尾附加数据=无
+    struct.pack_into(">HH", rec, m + 172, 1, last_text_rec)  # 0xAC/0xAE first/last content record
+    struct.pack_into(">I", rec, m + 176, 0)               # 0xB0 unknown（kindlegen 填 0）
+    struct.pack_into(">I", rec, m + 180, 0xFFFFFFFF)      # 0xB4 FCIS record number 无
+    struct.pack_into(">I", rec, m + 184, 0)               # 0xB8 FCIS record count 无
+    struct.pack_into(">I", rec, m + 188, 0xFFFFFFFF)      # 0xBC FLIS record number 无
+    struct.pack_into(">I", rec, m + 192, 0)               # 0xC0 FLIS record count 无
+    struct.pack_into(">I", rec, m + 204, 0)               # 0xCC unknown
+    struct.pack_into(">I", rec, m + 208, 0xFFFFFFFF)      # 0xD0 unknown
+    struct.pack_into(">I", rec, m + 212, 0)               # 0xD4 extra record data flags
     struct.pack_into(">I", rec, m + 216, 0xFFFFFFFF)      # 0xD8 INDX 无
     return bytes(rec) + exth + name
 
