@@ -1277,19 +1277,8 @@ def opds_book(base, book_id):
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     entries = []
 
-    # 书本身的信息：书名进 title、作者进 author 标签，content 第二行只放「连载/完结 · 共 N 章」。
-    # 评分/分类/字数/简介不再展示（KOReader 列表不渲染 content 换行后的内容）。
-    info_desc = "%s · 共 %d 章" % ("完结" if m.get("done") else "连载", total)
-    r_author = ('<author><name>%s</name></author>' % html.escape(m["author"])) \
-        if m.get("author") else ""
-    entries.append(
-        '<entry><title>%s</title>%s<id>urn:tnd:info:%s</id><updated>%s</updated>'
-        '<content type="text">%s</content>'
-        '<link rel="subsection" href="%s/opds/book?book=%s" '
-        'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
-        % (html.escape(m["name"] or book_id), r_author, book_id, now,
-           html.escape(info_desc), base, book_id))
-
+    # 不再放「书名 - 作者」信息行：点进来直接就是操作按钮（收藏 / 下载·更新 / 删除），
+    # 书名由 feed 标题（本页顶部）体现，不占用一条列表项。
     if book_id not in set(book_list()):
         # 未收藏：只给「收藏」按钮，点一下才进书架，随后才出现下载/更新/删除
         entries.append(
