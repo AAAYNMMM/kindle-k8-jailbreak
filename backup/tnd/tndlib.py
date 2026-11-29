@@ -938,6 +938,7 @@ def fetch_chapter(item_id, device):
 def clean_content(html_text):
     """把正文 HTML 片段转成纯文本段落。"""
     import re
+    import html as _html
     s = re.sub(r"<header>.*?</header>", "", html_text, flags=re.S)
     s = re.sub(r"<footer>.*?</footer>", "", s, flags=re.S)
     s = re.sub(r"</?article>", "", s)
@@ -945,5 +946,8 @@ def clean_content(html_text):
     s = re.sub(r"</p>", "", s)
     s = re.sub(r"<[^>]+>", "", s)
     s = s.replace("\\u003c", "").replace("\\u003e", "")
+    # 解码 HTML 实体：番茄正文里的半角双引号常以 &#34; 等形式出现，不解码就会
+    # 以字面 &#34; 显示成乱码（中文弯引号是原字符，本来就正常）。放在去标签之后。
+    s = _html.unescape(s)
     lines = [ln.strip() for ln in s.split("\n")]
     return "\n".join(ln for ln in lines if ln)
