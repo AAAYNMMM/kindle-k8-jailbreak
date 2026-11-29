@@ -937,7 +937,11 @@ def _update_worker(book_id, workers):
             wait = max(20.0, float(st2.get("block_until") or 0) - time.time(),
                        float(pace.get("pause") or 0) - time.time())
             rounds = int(st2.get("auto_rounds") or 0)
-            _save_warm(book_id, msg="已下 %d/%d 章，剩 %d 章，%d 分 %d 秒后自动接着下"
+            # 关键：这里必须把 state 从「packing」切走。之前漏了，导致书没下完时
+            # state 一直卡在 packing，详情页按钮永远「更新中...」、进度页永远显示
+            # 「章节齐了，正在写入书库」，而实际上书早已打包完、只剩自动续下。
+            _save_warm(book_id, state="pending", done=okc[0],
+                       msg="已下 %d/%d 章，剩 %d 章，%d 分 %d 秒后自动接着下"
                                    % (okc[0], total, left,
                                       int(wait) // 60, int(wait) % 60))
             _log("update pending %s 本地=%d/%d 剩 %d 章，%.0fs 后自动续（第 %d 轮）"
@@ -947,7 +951,10 @@ def _update_worker(book_id, workers):
                 _save_warm(book_id, auto_rounds=rounds + 1)
                 threading.Timer(wait, lambda: update_book(book_id, workers)).start()
             else:
-                _log("自动续下次数用尽（%d 轮），需要手动点一次「检查更新」" % rounds)
+                # 自动续下次数用尽：状态切回 idle，详情页按钮变「更新」，等用户手动继续
+                _save_warm(book_id, state="idle", done=okc[0],
+                           msg="自动续下次数用尽，点「更新」继续下剩下的")
+                _log("自动续下次数用尽（%d 轮），需要手动点一次「更新」" % rounds)
         else:
             # 全部齐了：把限速相关的状态清干净，下次追更重新从满额开始试
             _save_warm(book_id, state="done", done=okc[0], auto_rounds=0,
@@ -1301,7 +1308,7 @@ def opds_book(base, book_id):
         snap = int(ws.get("snap_mobi") or 0)
         state = ws.get("state") or "idle"
         busy = state in ("queued", "checking", "running", "cooling", "limited",
-                         "packing")
+                         "packing", "pending")
         if busy:
             # 下载中：点一下进 /warm 手动看一次进度快照（不重复触发下载）
             head = "更新中..."
@@ -1352,6 +1359,8 @@ def opds_warm(base, book_id):
            "cooling": "服务端限流（约每 100 章要停 20 秒），已就绪 %d/%d%s，会自动继续"
                       % (done, total, eta),
            "packing": "章节齐了，正在写入书库文件…",
+           "pending": "已下 %d/%d 章，剩 %d 章，稍后自动接着下（已装进书库）"
+                      % (done, total, total - done),
            "limited": st.get("msg") or ("服务端额度用完：已下 %d/%d 章，稍后自动接着下"
                                         % (done, total)),
            "done": "完成：本地 %d 章，书库里的书已更新，重开即见新章" % done,
@@ -1369,6 +1378,8 @@ def opds_warm(base, book_id):
         head = "正在核对目录…"
     elif state == "packing":
         head = "章节齐了，正在写入书库…"
+    elif state == "pending":
+        head = "已下 %d/%d 章，剩 %d 章，稍后自动接着下" % (done, total, total - done)
     elif state == "error":
         head = "出错了，回书详情页重试"
     else:  # running / cooling / limited
