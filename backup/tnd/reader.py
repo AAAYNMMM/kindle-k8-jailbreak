@@ -585,10 +585,11 @@ def search_books(keyword, page=0):
                 "total": int(bd.get("serial_count") or 0),
                 "words": int(bd.get("word_number") or 0),
                 "score": str(bd.get("score") or "").strip(),
-                # creation_status：番茄 API 语义是 "0"=已完结、"1"=连载中（字段名是「创作状态」，
-                # 0 表示创作结束）。之前写成 == "1" 正好反了，导致完结显示连载、连载显示完结。
-                # 缺失时默认 "1"（连载），避免未知状态误判成完结。
-                "done": str(bd.get("creation_status") or "1") == "0",
+                # creation_status（番茄 API 语义，官方逆向文档）："0"=完结、"1"=连载、"4"=断更，
+                # 其余/缺失=未知。之前写成 == "1" 判完结正好反了（完结显示连载、连载显示完结）。
+                # done 存三态字符串：done=完结 / serial=连载 / paused=断更；未知保守当连载。
+                "done": {"0": "done", "4": "paused"}.get(
+                    str(bd.get("creation_status") or ""), "serial"),
                 "category": re.sub(r"\s+", " ", bd.get("category") or "").strip(),
                 "abstract": re.sub(r"\s+", " ", bd.get("abstract") or "").strip()[:150],
             })
@@ -1277,7 +1278,9 @@ def opds_book(base, book_id):
     if m.get("author"):
         abits.append(_short_author(m["author"]))
     if total:
-        abits.append("%s · 共 %d 章" % ("完结" if m.get("done") else "连载", total))
+        # done 三态：done=完结 / serial=连载 / paused=断更；未知值保守显示「连载」
+        st = {"done": "完结", "paused": "断更"}.get(m.get("done"), "连载")
+        abits.append("%s · 共 %d 章" % (st, total))
     aline = " · ".join(abits)
     entries.append(
         '<entry><title>%s</title><id>urn:tnd:info:%s</id><updated>%s</updated>'
