@@ -644,6 +644,12 @@ def safe_name(name):
     return (s[:60] or "book")
 
 
+def _short_author(author):
+    """作者字段偶会带一长串主播名单，列表里截断到 12 字，避免把行挤爆。"""
+    s = (author or "").strip()
+    return s if len(s) <= 12 else s[:12] + "…"
+
+
 def mobi_path(book_title):
     """给 Kindle 原生阅读器的那份：MOBI6。"""
     return os.path.join(DOC_DIR, "%s（连载）.mobi" % safe_name(book_title))
@@ -1147,18 +1153,21 @@ def opds_search(base, keyword, page=0):
                      "搜索没成功", tpl)
     entries = []
     for b in books:
-        # 列表页极简：书名进 title、作者进 author、第二行只放「连载/完结 · 共 N 章」。
-        # 不再显示 字数/评分/分类/简介，也不在书名前加 ✓/＋ 前缀（是否已收藏点进去看按钮）。
-        desc = "%s · 共 %d 章" % ("完结" if b["done"] else "连载", b["total"])
-        s_author = ('<author><name>%s</name></author>' % html.escape(b["author"])) \
-            if b["author"] else ""
+        # KOReader 列表只渲染 title + author，不渲染 content——所以章数/状态只能拼进
+        # author 行（放 content 里根本不显示）。字数/评分/分类/简介照旧不展示。
+        abits = []
+        if b["author"]:
+            abits.append(_short_author(b["author"]))
+        if b["total"]:
+            abits.append("%s · 共 %d 章" % ("完结" if b["done"] else "连载", b["total"]))
+        aline = " · ".join(abits)
+        s_author = ('<author><name>%s</name></author>' % html.escape(aline)) \
+            if aline else ""
         entries.append(
             '<entry><title>%s</title>%s<id>urn:tnd:s:%s</id><updated>%s</updated>'
-            '<content type="text">%s</content>'
             '<link rel="subsection" href="%s/opds/book?book=%s" '
             'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
-            % (html.escape(b["name"]), s_author, b["id"], now,
-               html.escape(desc), base, b["id"]))
+            % (html.escape(b["name"]), s_author, b["id"], now, base, b["id"]))
     if not entries:
         entries.append('<entry><title>无结果</title><id>urn:tnd:none</id>'
                        '<updated>%s</updated><content type="text">换个关键词试试：'
@@ -1195,20 +1204,20 @@ def opds_root(base):
         m = book_meta(bid, allow_net=False)
         total = m["total"]
         name = m["name"] or ("书 %s（点进去加载书名）" % bid)
+        abits = []
+        if m.get("author"):
+            abits.append(_short_author(m["author"]))
         if total:
-            # 作者已由 author 标签显示，content 第二行只放「共 N 章」，避免作者重复
-            desc = "共 %d 章" % total
-        else:
-            desc = "点进去加载目录（需联网）"
+            abits.append("共 %d 章" % total)
+        aline = " · ".join(abits)
         r_author = ('<author><name>%s</name></author>'
-                    % html.escape(m["author"])) if m.get("author") else ""
+                    % html.escape(aline)) if aline else ""
         entries.append(
             '<entry><title>%s</title>%s<id>urn:tnd:book:%s</id><updated>%s</updated>'
-            '<content type="text">%s</content>'
             '<link rel="subsection" href="%s/opds/book?book=%s" '
             'type="application/atom+xml;profile=opds-catalog;kind=navigation"/>'
             '</entry>'
-            % (html.escape(name), r_author, bid, now, desc, base, bid))
+            % (html.escape(name), r_author, bid, now, base, bid))
     if not entries:
         entries.append('<entry><title>（书架空着）</title><id>urn:tnd:empty</id>'
                        '<updated>%s</updated>'
