@@ -25,4 +25,8 @@ echo "python : $PY"
 echo "libpath: ${LD_LIBRARY_PATH:-<none>}"
 "$PY" -V 2>&1
 
+# 只用 Kindle 原生阅读器（MOBI）看书，跳过 EPUB 打包（省一份 ~2MB 文件 + 完本那次打包）。
+# 想保留 EPUB（供 KOReader 整本下载）就把这行删掉，或改成 export TND_SKIP_EPUB=0。
+export TND_SKIP_EPUB=1
+
 exec "$PY" reader.py

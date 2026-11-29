@@ -50,6 +50,10 @@ SEARCH_PER_PAGE = 10
 # 重试逻辑会自动降速，不会像以前那样静默跳过整段章节。
 FETCH_WORKERS = int(os.environ.get("TND_WORKERS", "8"))
 FETCH_TRIES = 6
+# 只用 Kindle 原生阅读器（MOBI）时，跳过 EPUB 打包：EPUB 是给 KOReader 整本下载
+# 用的，追更本身不打包（整本齐了才打一次），关掉能省 documents 里一份 ~2MB 的 .epub。
+# kual/run.sh 已默认导出 TND_SKIP_EPUB=1；想保留 EPUB 就设 TND_SKIP_EPUB=0。
+SKIP_EPUB = os.environ.get("TND_SKIP_EPUB", "0").lower() in ("1", "true", "yes")
 
 os.makedirs(CACHE_DIR, exist_ok=True)
 os.makedirs(EPUB_DIR, exist_ok=True)
@@ -1093,6 +1097,10 @@ def _snapshot_epub(book_id, upto=None):
     titles = [(c["title"] or ("第 %d 章" % (i + 1)))
               for i, c in enumerate(chapters[:upto])]
 
+    # 只用官方系统（MOBI）时不生成 EPUB；MOBI 走自己的 _publish_mobi，不受影响。
+    if SKIP_EPUB:
+        return upto, total
+
     targets = []
     # 整本齐了才打 EPUB：日常追更多写一份 2MB+ 的包没意义。
     # documents 里那份和 data/epub 内容相同，靠复制而不是重新排版。
@@ -1771,6 +1779,8 @@ class Handler(BaseHTTPRequestHandler):
                     '</entry>' % (html.escape(name), book, now, base)],
                     "点条目回书架", base + "/opds/search?q={searchTerms}"))
             if path == "/epub":
+                if SKIP_EPUB:
+                    return self.send_err("已关闭 EPUB（只用 MOBI）。如需整本 EPUB 请设 TND_SKIP_EPUB=0 重启")
                 book = (qs.get("book") or [""])[0]
                 if not book.isdigit():
                     return self.send_err("书号不合法")
