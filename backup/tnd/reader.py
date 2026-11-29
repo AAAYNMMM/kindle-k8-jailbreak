@@ -13,7 +13,6 @@ import json
 import os
 import queue
 import re
-import shutil
 import sys
 import threading
 import time
@@ -22,17 +21,14 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import epublib  # noqa: E402
 import mobilib  # noqa: E402
 import tndlib as T  # noqa: E402
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
 CACHE_DIR = os.path.join(DATA_DIR, "cache")
-EPUB_DIR = os.path.join(DATA_DIR, "epub")
 TOC_DIR = os.path.join(DATA_DIR, "toc")
 WARM_DIR = os.path.join(DATA_DIR, "warm")
-XHTML_DIR = os.path.join(DATA_DIR, "xhtml")
 SEARCH_DIR = os.path.join(DATA_DIR, "search")
 # 连载落地目录：后台每拉完一批就把整本重写到这里，KOReader 里重开即见新章
 DOC_DIR = os.environ.get("TND_DOC_DIR", "/mnt/us/documents")
@@ -50,16 +46,10 @@ SEARCH_PER_PAGE = 10
 # 重试逻辑会自动降速，不会像以前那样静默跳过整段章节。
 FETCH_WORKERS = int(os.environ.get("TND_WORKERS", "8"))
 FETCH_TRIES = 6
-# 只用 Kindle 原生阅读器（MOBI）时，跳过 EPUB 打包：EPUB 是给 KOReader 整本下载
-# 用的，追更本身不打包（整本齐了才打一次），关掉能省 documents 里一份 ~2MB 的 .epub。
-# kual/run.sh 已默认导出 TND_SKIP_EPUB=1；想保留 EPUB 就设 TND_SKIP_EPUB=0。
-SKIP_EPUB = os.environ.get("TND_SKIP_EPUB", "0").lower() in ("1", "true", "yes")
 
 os.makedirs(CACHE_DIR, exist_ok=True)
-os.makedirs(EPUB_DIR, exist_ok=True)
 os.makedirs(TOC_DIR, exist_ok=True)
 os.makedirs(WARM_DIR, exist_ok=True)
-os.makedirs(XHTML_DIR, exist_ok=True)
 os.makedirs(SEARCH_DIR, exist_ok=True)
 
 _device_lock = threading.Lock()
@@ -378,7 +368,7 @@ def render_home():
     return page("番茄阅读", body)
 
 
-# ---------------------------------------------------------------- OPDS / EPUB
+# ---------------------------------------------------------------- OPDS
 _meta_cache = {}
 # 内存缓存上限：Kindle 只有 512MB（空闲常不到 50MB），meta/目录缓存不能无界增长。
 # 目录一份上千章要几十~几百 KB，所以 toc 上限比 meta 低。
@@ -472,7 +462,7 @@ def add_book(book_id):
 
 
 def remove_book(book_id):
-    """彻底删除：书架登记、data 缓存、documents 里的 mobi/epub、meta/recent 记录。"""
+    """彻底删除：书架登记、data 缓存、documents 里的 mobi、meta/recent 记录。"""
     book_id = str(book_id)
     m = book_meta(book_id, allow_net=False) or {}
     title = m.get("name") or ""
@@ -499,14 +489,12 @@ def remove_book(book_id):
     except Exception:
         pass
 
-    # data 缓存：章节 / 目录 / 追更状态 / 整本 epub / 分章 xhtml
+    # data 缓存：章节 / 目录 / 追更状态
     n = 0
     for d, pat in (
         (CACHE_DIR, "%s_*.json" % book_id),
         (TOC_DIR, "%s.json" % book_id),
         (WARM_DIR, "%s.json" % book_id),
-        (EPUB_DIR, "%s_full.epub" % book_id),
-        (XHTML_DIR, "%s_*.xhtml" % book_id),
     ):
         for p in glob.glob(os.path.join(d, pat)):
             try:
@@ -526,14 +514,13 @@ def remove_book(book_id):
     except Exception:
         pass
 
-    # documents 里的 mobi / epub（彻底删，释放书库空间）
+    # documents 里的 mobi（彻底删，释放书库空间）
     if title:
-        for p in (mobi_path(title), doc_path(title)):
-            try:
-                os.remove(p)
-                n += 1
-            except OSError:
-                pass
+        try:
+            os.remove(mobi_path(title))
+            n += 1
+        except OSError:
+            pass
 
     # 清内存里该书的痕迹，避免残留进程还拿着旧数据
     _meta_cache.pop(book_id, None)
@@ -634,7 +621,7 @@ def search_books(keyword, page=0):
     return books, more
 
 
-# ---------------------------------------------------------------- 整本预热 + 整本 EPUB
+# ---------------------------------------------------------------- 整本预热 + 整本 MOBI
 _warm_lock = threading.Lock()
 _warming = set()
 # 全局下载队列：单本「下载/更新」和「一键更新全部」都进同一个队列，由一个后台线程
@@ -657,11 +644,6 @@ def safe_name(name):
     return (s[:60] or "book")
 
 
-def doc_path(book_title):
-    """documents 里的 EPUB 路径（KOReader 用）。"""
-    return os.path.join(DOC_DIR, "%s（连载）.epub" % safe_name(book_title))
-
-
 def mobi_path(book_title):
     """给 Kindle 原生阅读器的那份：MOBI6。"""
     return os.path.join(DOC_DIR, "%s（连载）.mobi" % safe_name(book_title))
@@ -675,28 +657,6 @@ def _rm_stale(path):
             _log("清理旧书名残留：%s" % os.path.basename(path))
     except OSError:
         pass
-
-
-def _inner_body(data):
-    """从缓存的分章 xhtml 里取 <body> 内容，MOBI 直接复用，不必再排版一遍。"""
-    if not data:
-        return None
-    i = data.find(b"<body>")
-    j = data.rfind(b"</body>")
-    if i < 0 or j < 0:
-        return data
-    return data[i + 6:j]
-
-
-def full_path(book_id):
-    return os.path.join(EPUB_DIR, "%s_full.epub" % book_id)
-
-
-def full_ready(book_id):
-    try:
-        return os.path.getsize(full_path(book_id)) > 1024
-    except OSError:
-        return False
 
 
 def warm_state(book_id):
@@ -870,8 +830,8 @@ def _update_worker(book_id, workers):
                 i, raw = item
                 try:
                     ch = store_chapter(book_id, i, raw, chapters)
-                    body = epublib.chapter_bytes(ch["title"] or chapters[i]["title"],
-                                                 ch["text"])
+                    body = mobilib.chapter_html(ch["title"] or chapters[i]["title"],
+                                                ch["text"])
                     with _body_cache_lock:
                         if len(_body_cache) < 6000:
                             _body_cache[(book_id, i)] = body
@@ -1010,210 +970,30 @@ def _cached_chapter(book_id, i):
     return load_json(os.path.join(CACHE_DIR, key + ".json"))
 
 
-def _chapter_xhtml(book_id, i, title):
-    """第 i 章（0 基）的 xhtml 字节：内存 -> 旧 xhtml 缓存 -> 章节缓存。
+def _mobi_chapter(book_id, i, title):
+    """第 i 章的正文 HTML + 是否缺章。
 
-    注意：这里只读缓存，不发请求。以前缺章会顺手去网上补，结果一次打包能发出
-    上千个请求，把服务端额度瞬间打光、惩罚越拉越长——那才是「下载卡住」的真凶。
-    缺的章留占位文字，下一轮下载补上后重新打包即可。
+    只读缓存，绝不联网。下载时已在内存预生成（_body_cache）就直接复用；否则从
+    章节缓存现生成。章节缓存没有（服务端限额留下的占位）时返回占位文字并标缺章，
+    由 _publish_mobi 记进 warm 状态，下一轮补到后整本重写换回正文。
     """
     with _body_cache_lock:
         body = _body_cache.get((book_id, i))
     if body:
-        return body
-    xp = os.path.join(XHTML_DIR, "%s_%d.xhtml" % (book_id, i))
-    try:
-        with open(xp, "rb") as f:
-            body = f.read()
-        if body:
-            return body
-    except OSError:
-        pass
+        return body, False
     ch = _cached_chapter(book_id, i)
-    if not ch:
-        return None
-    try:
-        return epublib.chapter_bytes(ch.get("title") or title, ch.get("text") or "")
-    except Exception as exc:
-        _log("xhtml fail %s #%d %s" % (book_id, i + 1, exc))
-        return None
-
-
-def _collect_chapters(book_id, titles, start, upto):
-    """准备 start..upto-1 的正文。返回 ([(下标0, xhtml)], [缺章下标])。"""
-    added, missing = [], []
-    for i in range(start, upto):
-        body = _chapter_xhtml(book_id, i, titles[i])
-        if body is None:
-            missing.append(i)
-            body = epublib.chapter_bytes(
-                titles[i], "（本章暂时没取到，稍后点书页上的「检查更新」会重试）")
-        added.append((i, body))
-    return added, missing
-
-
-def _usable(path):
-    """文件存在且不是空壳。真正的 ZIP 校验交给 append，失败会自动回退全量。"""
-    try:
-        return os.path.getsize(path) > 1024
-    except OSError:
-        return False
-
-
-def _maybe_compact(book_id, first_target, state):
-    """填充字节攒太多就标记下次全量整理，避免文件一直膨胀。"""
-    try:
-        size = os.path.getsize(first_target)
-    except OSError:
-        return
-    clean = int(state.get("snap_clean") or 0)
-    if not clean or size <= clean * 1.35:
-        return
-    payload = epublib.payload_bytes(first_target)
-    if payload and size > payload * 1.15 + 128 * 1024:
-        _save_warm(book_id, need_compact=1)
-        _log("snapshot %s 已 %d KB / 有效 %d KB，下次全量整理"
-             % (book_id, size // 1024, payload // 1024))
-
-
-def _snapshot_epub(book_id, upto=None):
-    """把前 upto 章打成 EPUB，落到 data/epub/<id>_full.epub（OPDS「整本」下载用）。
-
-    documents 里同时放 EPUB 和 MOBI：Kindle 原生只认 MOBI，KOReader 只认 EPUB，
-    两边各看各的一份，书库里不会重复。以前只放 MOBI，KOReader 的书库和文件
-    管理器里就看不到这些书、点开还报「不支持的格式」。
-    整本齐了（upto == total）才打，所以日常追更这一步直接跳过。
-
-    有新增章节且旧文件完好时走「原地追加」：旧章节字节一个不动，只把新章接在
-    ZIP 索引位置上并重写目录（opf/ncx）。追更 2 章从「重写 4MB」降到「写几百 KB」。
-    首次打包、书名变了、章节顺序变了、文件被删、上次有缺章，才退回全量重建。
-    """
-    chapters = get_toc(book_id)
-    total = len(chapters)
-    if not total:
-        raise ValueError("目录为空")
-    upto = total if not upto else max(1, min(int(upto), total))
-    meta = book_meta(book_id)
-    titles = [(c["title"] or ("第 %d 章" % (i + 1)))
-              for i, c in enumerate(chapters[:upto])]
-
-    # 只用官方系统（MOBI）时不生成 EPUB；MOBI 走自己的 _publish_mobi，不受影响。
-    if SKIP_EPUB:
-        return upto, total
-
-    targets = []
-    # 整本齐了才打 EPUB：日常追更多写一份 2MB+ 的包没意义。
-    # documents 里那份和 data/epub 内容相同，靠复制而不是重新排版。
-    if upto >= total:
-        targets.append(full_path(book_id))
-        targets.append(doc_path(meta["name"]))
-    if not targets:
-        return upto, total
-
-    st = warm_state(book_id)
-    old_title = st.get("snap_title")
-    if old_title and old_title != meta["name"]:
-        _rm_stale(doc_path(old_title))
-    prev = min(int(st.get("snap_upto") or 0), upto)
-    ok_sig = bool(prev) and st.get("snap_sig") == _titles_sig(titles[:prev])
-    ok_old = not [i for i in (st.get("snap_missing") or []) if i < prev]
-    if prev and not st.get("snap_sig"):
-        # 旧版本（还没记指纹）留下的书：章数对得上就直接认下来，省一次全量重建
-        ok_sig = any(_usable(p) and epublib.chapter_count(p) == prev for p in targets)
-
-    src = next((p for p in targets if _usable(p)), None)
-    if src and prev and ok_sig and ok_old and not int(st.get("need_compact") or 0):
-        # documents 与 epub 缓存两份内容相同，缺的那份直接复制，别为此重打包
-        for p in targets:
-            if not _usable(p):
-                try:
-                    shutil.copyfile(src, p)
-                    _log("snapshot %s 复制已有包 -> %s" % (book_id, os.path.basename(p)))
-                except Exception as exc:
-                    _log("snapshot copy fail %s %s" % (p, exc))
-
-    can_append = (bool(src) and ok_sig and ok_old
-                  and not int(st.get("need_compact") or 0)
-                  and all(_usable(p) for p in targets))
-
-    if prev and prev == upto and can_append:
-        _save_warm(book_id, snap_title=meta["name"])
-        _log("snapshot %s 已是最新 %d/%d 章，跳过重打包" % (book_id, upto, total))
-        return upto, total
-
-    started = time.time()
-    if can_append and prev < upto:
-        try:
-            added, missing = _collect_chapters(book_id, titles, prev, upto)
-            for p in targets:
-                epublib.append_epub(p, book_id, meta["name"], meta["author"],
-                                    titles, added)
-            st = _save_warm(book_id, snap_upto=upto, snap_title=meta["name"],
-                            snap_sig=_titles_sig(titles), snap_missing=missing,
-                            need_compact=1 if missing else 0)
-            _maybe_compact(book_id, targets[0], st)
-            _log("snapshot append %s +%d 章 %.2fs（旧章未重写）"
-                 % (book_id, upto - prev, time.time() - started))
-            return upto, total
-        except Exception as exc:
-            _log("snapshot append fail %s %s，退回全量重建" % (book_id, exc))
-
-    missing = []
-
-    def gen():
-        for i in range(upto):
-            body = _chapter_xhtml(book_id, i, titles[i])
-            if body is None:
-                missing.append(i)
-                body = epublib.chapter_bytes(
-                    titles[i], "（本章暂时没取到，稍后点书页上的「检查更新」会重试）")
-            yield {"title": titles[i], "xhtml": body}
-
-    built = None
-    for path in targets:
-        tmp = path + ".tmp"
-        try:
-            if built is None:
-                epublib.build_epub_file(tmp, book_id, meta["name"],
-                                        meta["author"], gen())
-            else:
-                # 两份内容完全一样，第二份直接复制，不再打一遍包
-                shutil.copyfile(built, tmp)
-            os.replace(tmp, path)
-            if built is None:
-                built = path
-        except Exception as exc:
-            # 文件被占用/权限问题：记日志继续，别让整个更新标成失败
-            _log("snapshot write fail %s %s" % (path, exc))
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-    size = epublib.size_of(built) if built else 0
-    _save_warm(book_id, snap_upto=upto, snap_title=meta["name"],
-               snap_sig=_titles_sig(titles), snap_missing=missing,
-               need_compact=0, snap_clean=size)
-    _log("snapshot full %s %d/%d 章 %.1f MB %.2fs -> %s"
-         % (book_id, upto, total, size / 1048576.0, time.time() - started,
-            ", ".join(os.path.basename(t) for t in targets) or "(无)"))
-    return upto, total
-
-
-def _mobi_body(book_id, i, title):
-    """第 i 章的正文 HTML：优先用磁盘上的分章 xhtml（EPUB 阶段已落盘）。"""
-    body = _inner_body(_chapter_xhtml(book_id, i, title))
-    if body is None:
-        body = mobilib.chapter_html(
-            title, "（本章暂时没取到，稍后点书页上的「检查更新」会重试）")
-    return body
+    if ch is None:
+        return mobilib.chapter_html(
+            title, "（本章暂时没取到，稍后点书页上的「检查更新」会重试）"), True
+    return mobilib.chapter_html(ch.get("title") or title, ch.get("text") or ""), False
 
 
 def _publish_mobi(book_id, titles, upto, meta):
     """把前 upto 章写成 documents 里的 MOBI6，Kindle 系统阅读器可直接打开。
 
-    正文取分章 xhtml 缓存（已在 EPUB 阶段落盘），所以这一步不联网。
+    正文取章节缓存（下载时已解密落盘），这一步不联网。
     MOBI 的记录表在文件头，格式上做不到 ZIP 那种原地追加；但旧正文可以从旧文件
-    里直接读出来接在新目录后面——追更只处理新增的几章，不再重读 1496 个缓存文件。
+    里直接读出来接在新目录后面——追更只处理新增的几章，不再重读上千个缓存文件。
     """
     if not os.path.isdir(DOC_DIR):
         return
@@ -1243,26 +1023,39 @@ def _publish_mobi(book_id, titles, upto, meta):
         # 老版本没在前一次记下指纹：让文件自己证明章数，别为此整本重写一遍
         sig_ok = mobilib.mobile_chapters(path) == prev
     if 0 < prev < upto and not gaps and title_ok and sig_ok and os.path.exists(path):
+        missing = []
+
+        def new_bodies():
+            for i in range(prev, upto):
+                body, miss = _mobi_chapter(book_id, i, titles[i])
+                if miss:
+                    missing.append(i)
+                yield body
+
         try:
             got = mobilib.append_mobi_file(
-                path, book_id, meta["name"], meta["author"], titles, prev,
-                (_mobi_body(book_id, i, titles[i]) for i in range(prev, upto)))
+                path, book_id, meta["name"], meta["author"], titles, prev, new_bodies())
         except Exception as exc:
             _log("mobi append fail %s %s，退回全量" % (book_id, exc))
             got = None
         if got:
             n, size = got
             _save_warm(book_id, snap_mobi=n, snap_mobi_title=meta["name"],
-                       snap_mobi_sig=sig)
+                       snap_mobi_sig=sig, snap_missing=missing)
             _log("mobi append %s %d 章（+%d 章）%.1f MB %.2fs -> %s"
                  % (book_id, n, n - prev, size / 1048576.0,
                     time.time() - started, os.path.basename(path)))
             return
         _log("mobi append %s 旧文件不可续写，全量重建" % book_id)
 
+    missing = []
+
     def gen():
         for i in range(upto):
-            yield {"title": titles[i], "html": _mobi_body(book_id, i, titles[i])}
+            body, miss = _mobi_chapter(book_id, i, titles[i])
+            if miss:
+                missing.append(i)
+            yield {"title": titles[i], "html": body}
 
     try:
         n, size = mobilib.build_mobi_file(path, book_id, meta["name"],
@@ -1271,17 +1064,20 @@ def _publish_mobi(book_id, titles, upto, meta):
         _log("mobi fail %s %s" % (book_id, exc))
         return
     _save_warm(book_id, snap_mobi=n, snap_mobi_title=meta["name"],
-               snap_mobi_sig=sig, snap_mobi_gaps=len(gaps))
+               snap_mobi_sig=sig, snap_mobi_gaps=len(gaps), snap_missing=missing)
     _log("mobi full %s %d 章 %.1f MB %.2fs -> %s"
          % (book_id, n, size / 1048576.0, time.time() - started,
             os.path.basename(path)))
 
 
 def build_snapshot(book_id, upto=None):
-    """落地：documents 里的 MOBI6（Kindle 原生阅读器）+ data/epub 里的整本 EPUB。"""
-    upto, total = _snapshot_epub(book_id, upto)
+    """落地：documents 里的 MOBI6（Kindle 原生阅读器直接读）。"""
+    chapters = get_toc(book_id)
+    total = len(chapters)
+    if not total:
+        raise ValueError("目录为空")
+    upto = total if not upto else max(1, min(int(upto), total))
     try:
-        chapters = get_toc(book_id)
         meta = book_meta(book_id)
         titles = [(c["title"] or ("第 %d 章" % (i + 1)))
                   for i, c in enumerate(chapters[:upto])]
@@ -1509,7 +1305,7 @@ def opds_book(base, book_id):
         % (html.escape(info_title), book_id, now, base, book_id))
     ws = warm_state(book_id)
     have = int(ws.get("done") or 0)
-    snap = int(ws.get("snap_upto") or 0)
+    snap = int(ws.get("snap_mobi") or 0)
     state = ws.get("state") or "idle"
     busy = state in ("checking", "running", "packing", "cooling")
     pct = (have * 100 // total) if total else 0
@@ -1526,19 +1322,11 @@ def opds_book(base, book_id):
         '<link rel="subsection" href="%s/update?book=%s" '
         'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
         % (head, book_id, now, base, book_id))
-    if full_ready(book_id):
-        entries.append(
-            '<entry><title>整本 EPUB（给 KOReader 或转格式用）</title>'
-            '<id>urn:tnd:full:%s</id><updated>%s</updated>'
-            '<content type="text">给 KOReader 用（它不认 MOBI）；documents 里已经放了一份同名 epub，约 %d 章</content>'
-            '<link rel="http://opds-spec.org/acquisition" '
-            'href="%s/epub?book=%s&amp;full=1" type="application/epub+zip"/></entry>'
-            % (book_id, now, total, base, book_id))
     if book_id in set(book_list()):
         entries.append(
             '<entry><title>✕ 从书架移除（彻底删除本书、缓存与文件）</title>'
             '<id>urn:tnd:del:%s</id><updated>%s</updated>'
-            '<content type="text">删书架登记、分章缓存、documents 里的 mobi/epub，不可恢复</content>'
+            '<content type="text">删书架登记、分章缓存、documents 里的 mobi，不可恢复</content>'
             '<link rel="subsection" href="%s/del?book=%s" '
             'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
             % (book_id, now, base, book_id))
@@ -1552,8 +1340,8 @@ def opds_warm(base, book_id):
     done = int(st.get("done") or 0)
     total = int(st.get("total") or 0)
     state = st.get("state") or "idle"
-    snap = int(st.get("snap_upto") or 0)
-    title = st.get("snap_title") or ""
+    snap = int(st.get("snap_mobi") or 0)
+    title = st.get("snap_mobi_title") or ""
     pct = (done * 100 // total) if total else 0
     newly = int(st.get("newly") or 0)
     rate = float(st.get("rate") or 0)
@@ -1649,50 +1437,6 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def send_file(self, path, filename):
-        size = os.path.getsize(path)
-        # KOReader 会对 filename 做 urlDecode，所以这里百分号编码传中文名
-        enc = urllib.parse.quote(filename, safe="")
-        # 支持 HTTP Range，让 KOReader 下载大 epub 中断后能断点续传
-        start, end, status = 0, size - 1, 200
-        rng = self.headers.get("Range")
-        if rng and rng.startswith("bytes="):
-            try:
-                spec = rng[6:].split("-", 1)
-                if spec[0] == "":
-                    # 后缀范围：bytes=-N 取最后 N 字节
-                    n = int(spec[1])
-                    start, end = max(0, size - n), size - 1
-                else:
-                    start = int(spec[0])
-                    end = int(spec[1]) if spec[1] else size - 1
-                if start > end or start >= size:
-                    self.send_response(416)
-                    self.send_header("Content-Range", "bytes */%d" % size)
-                    self.end_headers()
-                    return
-                end = min(end, size - 1)
-                status = 206
-            except ValueError:
-                start, end, status = 0, size - 1, 200
-        self.send_response(status)
-        self.send_header("Content-Type", "application/epub+zip")
-        self.send_header("Accept-Ranges", "bytes")
-        if status == 206:
-            self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
-        self.send_header("Content-Length", str(end - start + 1))
-        self.send_header("Content-Disposition", 'attachment; filename="%s"' % enc)
-        self.end_headers()
-        with open(path, "rb") as f:
-            f.seek(start)
-            remaining = end - start + 1
-            while remaining > 0:
-                chunk = f.read(min(65536, remaining))
-                if not chunk:
-                    break
-                self.wfile.write(chunk)
-                remaining -= len(chunk)
-
     def base_url(self):
         host = self.headers.get("Host") or ("127.0.0.1:%d" % PORT)
         return "http://" + host
@@ -1772,28 +1516,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_atom(_atom("已删除", "%s/del?book=%s" % (base, book), [
                     '<entry><title>已删除《%s》</title><id>urn:tnd:delok:%s</id>'
                     '<updated>%s</updated><content type="text">'
-                    '书架登记、缓存章节、documents 里的 mobi/epub 都已清掉；'
+                    '书架登记、缓存章节、documents 里的 mobi 都已清掉；'
                     '想再读就再搜一次加回来</content>'
                     '<link rel="subsection" href="%s/opds" '
                     'type="application/atom+xml;profile=opds-catalog;kind=navigation"/>'
                     '</entry>' % (html.escape(name), book, now, base)],
                     "点条目回书架", base + "/opds/search?q={searchTerms}"))
-            if path == "/epub":
-                if SKIP_EPUB:
-                    return self.send_err("已关闭 EPUB（只用 MOBI）。如需整本 EPUB 请设 TND_SKIP_EPUB=0 重启")
-                book = (qs.get("book") or [""])[0]
-                if not book.isdigit():
-                    return self.send_err("书号不合法")
-                src = full_path(book) if full_ready(book) else None
-                if not src:
-                    update_book(book)
-                    return self.send_atom(
-                        opds_root_error(self.base_url(),
-                                        "整本还没准备好，稍后再点一次（书页上有进度）"), 503)
-                total = len(get_toc(book, allow_net=False)) or 0
-                name = "%s 全%d章.epub" % (book_meta(book)["name"], total) if total \
-                    else "%s.epub" % book_meta(book)["name"]
-                return self.send_file(src, name)
             if path in ("/update", "/warm"):
                 # 下载 / 更新：刷目录 -> 只拉本地缺的章 -> 重写同一个文件
                 book = (qs.get("book") or [""])[0]
