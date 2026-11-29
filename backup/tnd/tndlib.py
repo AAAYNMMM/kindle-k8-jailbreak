@@ -890,7 +890,9 @@ def fetch_raw(item_id, device):
     payload = request_json(FULL_URL, query, device)
     data = payload.get("data") or {}
     content = str(data.get("content") or "")
-    if not content:
+    # 风控时服务端会返回 content="Invalid"（非空但非密文），必须识别成风控，
+    # 否则会被当成合法密文送进 AES 解密，报 "Incorrect padding" 刷屏。
+    if not content or content == "Invalid":
         raise Throttled("响应里没有正文（额度用完或被风控）")
     novel = data.get("novel_data") or {}
     return {
@@ -924,7 +926,8 @@ def fetch_batch_raw(item_ids, device):
     for iid, node in data.items():
         node = node or {}
         content = str(node.get("content") or "")
-        if not content:
+        # 风控返回 content="Invalid"（非空非密文），跳过这章，别送进解密报 padding 错
+        if not content or content == "Invalid":
             continue
         novel = node.get("novel_data") or {}
         out[str(iid)] = {
