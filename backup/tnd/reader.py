@@ -1716,8 +1716,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_html(render_chapter(book, idx))
             if path == "/toc":
                 book = (qs.get("book") or [""])[0]
-                idx = int((qs.get("i") or ["0"])[0])
-                pno = int((qs.get("p") or ["0"])[0])
+                # book 会原样拼进 TOC_URL（bookId=%s），必须是无空格的纯数字，
+                # 否则会和 device_type 一样触发 urlsplit 的 InvalidURL
+                if not book.isdigit():
+                    return self.send_err("书号不合法")
+                _i = (qs.get("i") or ["0"])[0]
+                _p = (qs.get("p") or ["0"])[0]
+                idx = int(_i) if _i.isdigit() else 0
+                pno = int(_p) if _p.isdigit() else 0
                 return self.send_html(render_toc(book, idx, pno))
             if path == "/opds":
                 base = self.base_url()

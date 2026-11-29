@@ -843,6 +843,10 @@ def base_query(device):
     # 之前写死 "Honor10"（无空格）一直正常；若换成注册自报的 "MI 12"（中间有空格），
     # urlsplit 会抛 InvalidURL（URL 含控制字符），搜索/下载/目录请求全部失败。
     # 所以这里统一用无空格的 "Honor10"，别再改成带空格的值。
+    #
+    # 同理，device_id 也是裸拼进 URL 的（不经转码），必须保持纯数字。
+    # 它来自 device.json（注册返回的 device_id_str），正常就是数字串；
+    # 若哪天上游改成带字母/下划线，这里必须换成 _go_query_escape(device["deviceId"])。
     return [
         "aid=1967", "app_name=novelapp", "channel=0", "device_platform=android",
         "device_id=%s" % device["deviceId"], "device_type=Honor10",
