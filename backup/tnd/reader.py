@@ -1153,21 +1153,12 @@ def opds_search(base, keyword, page=0):
                      "搜索没成功", tpl)
     entries = []
     for b in books:
-        # KOReader 列表只渲染 title + author，不渲染 content——所以章数/状态只能拼进
-        # author 行（放 content 里根本不显示）。字数/评分/分类/简介照旧不展示。
-        abits = []
-        if b["author"]:
-            abits.append(_short_author(b["author"]))
-        if b["total"]:
-            abits.append("%s · 共 %d 章" % ("完结" if b["done"] else "连载", b["total"]))
-        aline = " · ".join(abits)
-        s_author = ('<author><name>%s</name></author>' % html.escape(aline)) \
-            if aline else ""
+        # 搜索列表只显示书名（作者/章节数/连载状态点进去在二级页看）。
         entries.append(
-            '<entry><title>%s</title>%s<id>urn:tnd:s:%s</id><updated>%s</updated>'
+            '<entry><title>%s</title><id>urn:tnd:s:%s</id><updated>%s</updated>'
             '<link rel="subsection" href="%s/opds/book?book=%s" '
             'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
-            % (html.escape(b["name"]), s_author, b["id"], now, base, b["id"]))
+            % (html.escape(b["name"]), b["id"], now, base, b["id"]))
     if not entries:
         entries.append('<entry><title>无结果</title><id>urn:tnd:none</id>'
                        '<updated>%s</updated><content type="text">换个关键词试试：'
@@ -1200,24 +1191,15 @@ def opds_root(base):
             'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
             % (now, base))
     for bid in shelf:
-        # 书架页只读缓存，没缓存就显示占位名，绝不联网阻塞
+        # 书架页只读缓存，没缓存就显示占位名，绝不联网阻塞；列表只显示书名。
         m = book_meta(bid, allow_net=False)
-        total = m["total"]
         name = m["name"] or ("书 %s（点进去加载书名）" % bid)
-        abits = []
-        if m.get("author"):
-            abits.append(_short_author(m["author"]))
-        if total:
-            abits.append("共 %d 章" % total)
-        aline = " · ".join(abits)
-        r_author = ('<author><name>%s</name></author>'
-                    % html.escape(aline)) if aline else ""
         entries.append(
-            '<entry><title>%s</title>%s<id>urn:tnd:book:%s</id><updated>%s</updated>'
+            '<entry><title>%s</title><id>urn:tnd:book:%s</id><updated>%s</updated>'
             '<link rel="subsection" href="%s/opds/book?book=%s" '
             'type="application/atom+xml;profile=opds-catalog;kind=navigation"/>'
             '</entry>'
-            % (html.escape(name), r_author, bid, now, base, bid))
+            % (html.escape(name), bid, now, base, bid))
     if not entries:
         entries.append('<entry><title>（书架空着）</title><id>urn:tnd:empty</id>'
                        '<updated>%s</updated>'
@@ -1286,8 +1268,20 @@ def opds_book(base, book_id):
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     entries = []
 
-    # 不再放「书名 - 作者」信息行：点进来直接就是操作按钮（收藏 / 下载·更新 / 删除），
-    # 书名由 feed 标题（本页顶部）体现，不占用一条列表项。
+    # 书的基本信息行：只显示、不可点（不加 link）。书名进 title，作者+章节数+连载状态
+    # 进 author 行（KOReader 列表不渲染 content，这些信息只能放 title/author 才能显示）。
+    abits = []
+    if m.get("author"):
+        abits.append(_short_author(m["author"]))
+    if total:
+        abits.append("%s · 共 %d 章" % ("完结" if m.get("done") else "连载", total))
+    aline = " · ".join(abits)
+    r_author = ('<author><name>%s</name></author>' % html.escape(aline)) if aline else ""
+    entries.append(
+        '<entry><title>%s</title>%s<id>urn:tnd:info:%s</id><updated>%s</updated>'
+        '</entry>'
+        % (html.escape(m["name"] or book_id), r_author, book_id, now))
+
     if book_id not in set(book_list()):
         # 未收藏：只给「收藏」按钮，点一下才进书架，随后才出现下载/更新/删除
         entries.append(
