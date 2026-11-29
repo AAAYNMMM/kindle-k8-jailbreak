@@ -377,7 +377,9 @@ def render_home():
 # ---------------------------------------------------------------- OPDS / EPUB
 _meta_cache = {}
 # 内存缓存上限：Kindle 只有 512MB（空闲常不到 50MB），meta/目录缓存不能无界增长。
-# 目录一份上千章要几十~几百 KB，所以 toc 上限比 meta 低。逐出最久未用（插入序最老）。
+# 目录一份上千章要几十~几百 KB，所以 toc 上限比 meta 低。
+# 逐出策略是 FIFO（逐出最早插入的 key，next(iter()) 取插入序最老）；不是真 LRU，
+# 因为对已存在 key 赋值不会改变插入顺序。够用即可，命中率略低于 LRU 但省内存。
 META_CACHE_MAX = 256
 TOC_CACHE_MAX = 64
 
@@ -747,8 +749,10 @@ def _update_loop():
         book_id, workers = _update_queue.get()
         try:
             _update_worker(book_id, workers)
-        except Exception:
-            pass
+        except Exception as exc:
+            # _update_worker 内部已有完整 try/except/finally，正常不会冒泡到这里；
+            # 万一未来结构变化导致异常冒出，记一条日志别静默吞掉。
+            _log("update loop error %s %s" % (book_id, exc))
         finally:
             _update_queue.task_done()
 
@@ -1798,7 +1802,7 @@ def main():
     # 只监听本机回环地址：番茄服务只给 Kindle 自己（KOReader 连 127.0.0.1）用，
     # 不暴露到局域网，避免同网段其他设备能远程删书、触发下载或读取缓存内容。
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    sys.stderr.write("TND listening on 0.0.0.0:%d\n" % PORT)
+    sys.stderr.write("TND listening on 127.0.0.1:%d\n" % PORT)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
