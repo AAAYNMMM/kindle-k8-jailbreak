@@ -838,12 +838,14 @@ def new_device():
 
 # ============================ 正文 ============================
 def base_query(device):
-    # device_type 统一用注册时自报的型号（new_device 存的 deviceType），别写死另一个
-    # "Honor10"，否则同一设备一会儿报小米一会儿报华为，易被风控判为异常。
-    dtype = device.get("deviceType") or "MI 12"
+    # device_type 必须是无空格的字符串：base_query 拼出的 query 会原样拼到 URL 上
+    # （request_json 里 http_request(url + "?" + query)），不经过 URL 编码。
+    # 之前写死 "Honor10"（无空格）一直正常；若换成注册自报的 "MI 12"（中间有空格），
+    # urlsplit 会抛 InvalidURL（URL 含控制字符），搜索/下载/目录请求全部失败。
+    # 所以这里统一用无空格的 "Honor10"，别再改成带空格的值。
     return [
         "aid=1967", "app_name=novelapp", "channel=0", "device_platform=android",
-        "device_id=%s" % device["deviceId"], "device_type=%s" % dtype,
+        "device_id=%s" % device["deviceId"], "device_type=Honor10",
         "os_version=0", "version_code=66.9", "novel_text_type=0",
     ]
 
