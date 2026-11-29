@@ -1118,7 +1118,7 @@ def opds_root_error(base, err):
 
 
 def opds_search(base, keyword, page=0):
-    """搜索结果。每条点一下 = 加入书架 + 打开书页（可直接下载全本）。"""
+    """搜索结果。每条点一下 = 打开书页，书页里点「收藏」才进书架。"""
     keyword = (keyword or "").strip()
     tpl = base + "/opds/search?q={searchTerms}"
     self_href = "%s/opds/search?q=%s%s" % (base, urllib.parse.quote(keyword),
@@ -1145,34 +1145,22 @@ def opds_search(base, keyword, page=0):
                       'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
                       % (now, html.escape(str(exc)), base)],
                      "搜索没成功", tpl)
-    shelf = set(book_list())
     entries = []
     for b in books:
-        bits = []
-        if b["author"]:
-            bits.append(b["author"])
-        bits.append("%s · %d 章" % ("完结" if b["done"] else "连载", b["total"]))
-        if b["words"]:
-            bits.append("%.1f 万字" % (b["words"] / 10000.0))
-        if b["score"] and b["score"] not in ("0", "0.0"):
-            bits.append("%s 分" % b["score"])
-        if b["category"]:
-            bits.append(b["category"])
-        desc = " · ".join(bits)
-        if b["abstract"]:
-            desc += "\n" + b["abstract"]
-        mark = "✓ " if b["id"] in shelf else "＋ "
+        # 列表页极简：书名进 title、作者进 author、第二行只放「连载/完结 · 共 N 章」。
+        # 不再显示 字数/评分/分类/简介，也不在书名前加 ✓/＋ 前缀（是否已收藏点进去看按钮）。
+        desc = "%s · 共 %d 章" % ("完结" if b["done"] else "连载", b["total"])
         s_author = ('<author><name>%s</name></author>' % html.escape(b["author"])) \
             if b["author"] else ""
         entries.append(
-            '<entry><title>%s%s</title>%s<id>urn:tnd:s:%s</id><updated>%s</updated>'
+            '<entry><title>%s</title>%s<id>urn:tnd:s:%s</id><updated>%s</updated>'
             '<content type="text">%s</content>'
-            '<link rel="subsection" href="%s/opds/book?book=%s&amp;add=1" '
+            '<link rel="subsection" href="%s/opds/book?book=%s" '
             'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
-            % (mark, html.escape(b["name"]), s_author, b["id"], now,
+            % (html.escape(b["name"]), s_author, b["id"], now,
                html.escape(desc), base, b["id"]))
     if not entries:
-        entries.append('<entry><title>没找到</title><id>urn:tnd:none</id>'
+        entries.append('<entry><title>无结果</title><id>urn:tnd:none</id>'
                        '<updated>%s</updated><content type="text">换个关键词试试：'
                        '少打几个字、只打书名前半段，或直接打拼音</content>'
                        '<link rel="subsection" href="%s/opds" '
@@ -1194,21 +1182,22 @@ def opds_root(base):
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     shelf = book_list()
     if shelf:
-        # 顶部放一个「一键更新全部」，点一下就后台逐本核对并补齐所有书。
+        # 顶部放一个「一键更新」，点一下就后台逐本核对并补齐所有书。
         entries.append(
-            '<entry><title>⟳ 一键更新全部书籍（%d 本）</title>'
+            '<entry><title>⟳ 一键更新</title>'
             '<id>urn:tnd:updateall</id><updated>%s</updated>'
             '<content type="text">逐本核对目录、只补新章，可退回继续看书，不影响后台</content>'
             '<link rel="subsection" href="%s/update_all" '
             'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
-            % (len(shelf), now, base))
+            % (now, base))
     for bid in shelf:
         # 书架页只读缓存，没缓存就显示占位名，绝不联网阻塞
         m = book_meta(bid, allow_net=False)
         total = m["total"]
         name = m["name"] or ("书 %s（点进去加载书名）" % bid)
         if total:
-            desc = "%s · 共 %d 章" % (html.escape(m["author"] or "未知作者"), total)
+            # 作者已由 author 标签显示，content 第二行只放「共 N 章」，避免作者重复
+            desc = "共 %d 章" % total
         else:
             desc = "点进去加载目录（需联网）"
         r_author = ('<author><name>%s</name></author>'
@@ -1288,50 +1277,54 @@ def opds_book(base, book_id):
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     entries = []
 
-    # 书本身的信息：书名 · 作者 · 评分 · 分类。
-    # KOReader 的 OPDS 列表只渲染「标题」一行，<content> 和 <author> 标签要么不显示、
-    # 要么和标题里的作者重复；所以只拼一个干净的 title，简介不再放（长按也无反应）。
-    info_title = m["name"] or book_id
-    if m.get("author"):
-        info_title += " · " + m["author"]
-    if m.get("score") and m["score"] not in ("0", "0.0"):
-        info_title += " · %s 分" % m["score"]
-    if m.get("category"):
-        info_title += " · " + m["category"]
+    # 书本身的信息：书名进 title、作者进 author 标签，content 第二行只放「连载/完结 · 共 N 章」。
+    # 评分/分类/字数/简介不再展示（KOReader 列表不渲染 content 换行后的内容）。
+    info_desc = "%s · 共 %d 章" % ("完结" if m.get("done") else "连载", total)
+    r_author = ('<author><name>%s</name></author>' % html.escape(m["author"])) \
+        if m.get("author") else ""
     entries.append(
-        '<entry><title>%s</title><id>urn:tnd:info:%s</id><updated>%s</updated>'
+        '<entry><title>%s</title>%s<id>urn:tnd:info:%s</id><updated>%s</updated>'
+        '<content type="text">%s</content>'
         '<link rel="subsection" href="%s/opds/book?book=%s" '
         'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
-        % (html.escape(info_title), book_id, now, base, book_id))
-    ws = warm_state(book_id)
-    have = int(ws.get("done") or 0)
-    snap = int(ws.get("snap_mobi") or 0)
-    state = ws.get("state") or "idle"
-    busy = state in ("checking", "running", "packing", "cooling")
-    pct = (have * 100 // total) if total else 0
-    if busy:
-        head = "… 更新中 %d%%（已就绪 %d/%d 章）" % (pct, have, total)
-    elif snap:
-        head = "▶ 检查更新（书库里已有 %d/%d 章）" % (snap, total)
-    else:
-        head = "▶ 下载全本（共 %d 章，一次下完）" % total
-    entries.append(
-        '<entry><title>%s</title><id>urn:tnd:upd:%s</id><updated>%s</updated>'
-        '<content type="text">只拉本地没有的章节；书库 documents 里生成 .mobi'
-        '（Kindle 自带阅读器直接读），已下过的章节不会重下</content>'
-        '<link rel="subsection" href="%s/update?book=%s" '
-        'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
-        % (head, book_id, now, base, book_id))
-    if book_id in set(book_list()):
+        % (html.escape(m["name"] or book_id), r_author, book_id, now,
+           html.escape(info_desc), base, book_id))
+
+    if book_id not in set(book_list()):
+        # 未收藏：只给「收藏」按钮，点一下才进书架，随后才出现下载/更新/删除
         entries.append(
-            '<entry><title>✕ 从书架移除（彻底删除本书、缓存与文件）</title>'
-            '<id>urn:tnd:del:%s</id><updated>%s</updated>'
+            '<entry><title>收藏</title><id>urn:tnd:add:%s</id><updated>%s</updated>'
+            '<content type="text">加入收藏后即可下载、更新</content>'
+            '<link rel="subsection" href="%s/add?book=%s" '
+            'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
+            % (book_id, now, base, book_id))
+    else:
+        # 已收藏：下载 / 更新（智能按钮，按是否下过自动切换）+ 删除
+        ws = warm_state(book_id)
+        snap = int(ws.get("snap_mobi") or 0)
+        state = ws.get("state") or "idle"
+        busy = state in ("checking", "running", "packing", "cooling")
+        if busy:
+            head = "更新中..."
+        elif snap:
+            head = "更新"
+        else:
+            head = "下载"
+        entries.append(
+            '<entry><title>%s</title><id>urn:tnd:upd:%s</id><updated>%s</updated>'
+            '<content type="text">只拉本地没有的章节；书库 documents 里生成 .mobi'
+            '（Kindle 自带阅读器直接读），已下过的章节不会重下</content>'
+            '<link rel="subsection" href="%s/update?book=%s" '
+            'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
+            % (head, book_id, now, base, book_id))
+        entries.append(
+            '<entry><title>删除</title><id>urn:tnd:del:%s</id><updated>%s</updated>'
             '<content type="text">删书架登记、分章缓存、documents 里的 mobi，不可恢复</content>'
             '<link rel="subsection" href="%s/del?book=%s" '
             'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
             % (book_id, now, base, book_id))
     return _atom(m["name"], "%s/opds/book?book=%s" % (base, book_id),
-                 entries, "共 %d 章 · 下载后书库里出现 MOBI，Kindle 自带阅读器直接看" % total,
+                 entries, "共 %d 章" % total,
                  base + "/opds/search?q={searchTerms}")
 
 
@@ -1373,7 +1366,7 @@ def opds_warm(base, book_id):
 
 
 def opds_update_all(base):
-    """一键更新全部：给书架上每本还没在跑的书触发一次 update_book，然后列状态。"""
+    """一键更新：给书架上每本还没在跑的书触发一次 update_book，然后列状态。"""
     shelf = book_list()
     started = []
     skipped = []
@@ -1387,21 +1380,17 @@ def opds_update_all(base):
             skipped.append(bid)
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     entries = []
-    if started:
-        names = [book_meta(bid, allow_net=False)["name"] or bid for bid in started]
+    if started or skipped:
+        detail = "已排队 %d 本" % len(started)
+        if skipped:
+            detail += "，%d 本本来就在下载" % len(skipped)
+        detail += "；后台逐本更新，可退回继续看书"
         entries.append(
-            '<entry><title>已加入队列 %d 本（逐本顺序更新）</title><id>urn:tnd:ua:started</id>'
+            '<entry><title>一键更新中...</title><id>urn:tnd:ua:started</id>'
             '<updated>%s</updated><content type="text">%s</content>'
             '<link rel="subsection" href="%s/opds" '
             'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
-            % (now, "、".join(html.escape(n) for n in names), base))
-    if skipped:
-        entries.append(
-            '<entry><title>已在下载中，跳过 %d 本</title><id>urn:tnd:ua:skip</id>'
-            '<updated>%s</updated><content type="text">这些书本来就在后台下载，不用重复触发</content>'
-            '<link rel="subsection" href="%s/opds" '
-            'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
-            % (now, len(skipped), base))
+            % (now, html.escape(detail), base))
     if not shelf:
         entries.append(
             '<entry><title>书架空着</title><id>urn:tnd:ua:empty</id>'
@@ -1409,8 +1398,8 @@ def opds_update_all(base):
             '<link rel="subsection" href="%s/opds/search?q={searchTerms}" '
             'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
             % (now, base))
-    msg = "已排队 %d 本，逐本顺序核对目录、只补新章；可退回继续看书" % len(started)
-    return _atom("一键更新全部", base + "/update_all", entries, msg)
+    msg = "一键更新中...（%d 本排队，后台逐本更新）" % len(started)
+    return _atom("一键更新", base + "/update_all", entries, msg)
 
 
 # ---------------------------------------------------------------- HTTP
@@ -1489,7 +1478,7 @@ class Handler(BaseHTTPRequestHandler):
                 book = (qs.get("book") or [""])[0]
                 if not book.isdigit():
                     return self.send_atom(opds_root_error(base, "书号不合法"), 400)
-                # 从搜索结果点进来时带 add=1：先进书架，再开书页
+                # 兼容旧链接的 add=1：带它则先进书架再开书页（新版搜索已不自动收藏）
                 if (qs.get("add") or [""])[0] == "1":
                     add_book(book)
                 return self.send_atom(opds_book(base, book))
