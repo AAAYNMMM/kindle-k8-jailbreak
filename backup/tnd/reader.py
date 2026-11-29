@@ -41,9 +41,10 @@ TOC_URL = "https://fanqienovel.com/api/reader/directory/detail?bookId=%s"
 # App 搜索接口：和正文同一个签名体系，拼音也能命中（shiri -> 十日终焉）
 SEARCH_URL = "https://api5-normal-sinfonlinec.fqnovel.com/reading/bookapi/search/page/v/"
 SEARCH_PER_PAGE = 10
-# 取正文的并发数。Kindle 上单条请求要 1~4 秒（Wi-Fi + TLS + 解密），瓶颈全在等网络，
-# 所以并发是最直接的提速手段；服务端大约 30 条/秒会开始回空包，真被限流时下面的
-# 重试逻辑会自动降速，不会像以前那样静默跳过整段章节。
+# 下载已改成「串行单包」（与官方「缓存全本」一致：一次一包最多 30 章，下完再下一包）。
+# 这里保留的 workers 只影响解码队列的容量上限，不再控制下载并发；调大调小都不会改变
+# 「一次一包」的节奏。服务端大约 30 条/秒会开始回空包，真被限流时下面的重试逻辑会
+# 自动降速，不会像以前那样静默跳过整段章节。
 FETCH_WORKERS = int(os.environ.get("TND_WORKERS", "8"))
 FETCH_TRIES = 6
 
@@ -749,8 +750,8 @@ def _update_worker(book_id, workers):
         UNIT = "章" if BATCH == 1 else "包"
         _save_warm(book_id, state="running", total=total, done=have,
                    newly=len(todo), started=t0, rate=0)
-        _log("update %s total=%d 本地已有=%d 需拉=%d 并发=%d 每包=%d 章"
-             % (book_id, total, have, len(todo), workers, BATCH))
+        _log("update %s total=%d 本地已有=%d 需拉=%d 每包=%d 章（串行单包）"
+             % (book_id, total, have, len(todo), BATCH))
         okc = [have]
         lock = threading.Lock()
         stop_ev = threading.Event()
@@ -905,17 +906,21 @@ def _update_worker(book_id, workers):
             return one_group([i])
 
         if todo:
-            from concurrent.futures import ThreadPoolExecutor
             dec = threading.Thread(target=decoder, daemon=True)
             dec.start()
+            # 与官方「缓存全本」一致：一次只发一包（最多 30 章），下完这包再下下一包，
+            # 严格串行、不并发。多包并发是最容易被风控识别的特征——官方是单包顺序在飞。
             if BATCH > 1:
                 groups = [todo[i:i + BATCH] for i in range(0, len(todo), BATCH)]
-                nw = max(1, min(workers, 6))
-                with ThreadPoolExecutor(max_workers=nw) as ex:
-                    list(ex.map(one_group, groups))
+                for g in groups:
+                    if stop_ev.is_set():
+                        break
+                    one_group(g)
             else:
-                with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
-                    list(ex.map(one, todo))
+                for i in todo:
+                    if stop_ev.is_set():
+                        break
+                    one(i)
             _queue.put(None)
             # 最多等解码线程 180s；超时说明解码极慢（FAT32 写盘），正文其实已逐章落盘，
             # build_snapshot 会从磁盘缓存兜底，不丢数据，这里只记一条告警。
