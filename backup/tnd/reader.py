@@ -1268,19 +1268,18 @@ def opds_book(base, book_id):
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     entries = []
 
-    # 书的基本信息行：只显示、不可点（不加 link）。书名进 title，作者+章节数+连载状态
-    # 进 author 行（KOReader 列表不渲染 content，这些信息只能放 title/author 才能显示）。
+    # 书的基本信息行：只显示、不可点（不加 link）。书名已由本页顶部标题体现，这里不再
+    # 重复；只把 作者+章节数+连载状态 拼成一条（KOReader 不渲染 content，只能放 title）。
     abits = []
     if m.get("author"):
         abits.append(_short_author(m["author"]))
     if total:
         abits.append("%s · 共 %d 章" % ("完结" if m.get("done") else "连载", total))
     aline = " · ".join(abits)
-    r_author = ('<author><name>%s</name></author>' % html.escape(aline)) if aline else ""
     entries.append(
-        '<entry><title>%s</title>%s<id>urn:tnd:info:%s</id><updated>%s</updated>'
+        '<entry><title>%s</title><id>urn:tnd:info:%s</id><updated>%s</updated>'
         '</entry>'
-        % (html.escape(m["name"] or book_id), r_author, book_id, now))
+        % (html.escape(aline), book_id, now))
 
     if book_id not in set(book_list()):
         # 未收藏：只给「收藏」按钮，点一下才进书架，随后才出现下载/更新/删除
