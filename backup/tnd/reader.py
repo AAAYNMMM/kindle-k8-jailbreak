@@ -1521,15 +1521,17 @@ class Handler(BaseHTTPRequestHandler):
                 name = (book_meta(book, allow_net=False) or {}).get("name") or book
                 remove_book(book)
                 now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-                return self.send_atom(_atom("已删除", "%s/del?book=%s" % (base, book), [
-                    '<entry><title>已删除《%s》</title><id>urn:tnd:delok:%s</id>'
-                    '<updated>%s</updated><content type="text">'
-                    '书架登记、缓存章节、documents 里的 mobi 都已清掉；'
-                    '想再读就再搜一次加回来</content>'
+                return self.send_atom(_atom("删除成功", "%s/del?book=%s" % (base, book), [
+                    # 纯提示：无 link 无 content，KOReader 才渲染成不可点（只显示一行）
+                    '<entry><title>删除成功《%s》</title><id>urn:tnd:delok:%s</id>'
+                    '<updated>%s</updated></entry>' % (html.escape(name), book, now),
+                    '<entry><title>返回书架</title><id>urn:tnd:delback:%s</id>'
+                    '<updated>%s</updated>'
                     '<link rel="subsection" href="%s/opds" '
-                    'type="application/atom+xml;profile=opds-catalog;kind=navigation"/>'
-                    '</entry>' % (html.escape(name), book, now, base)],
-                    "点条目回书架", base + "/opds/search?q={searchTerms}"))
+                    'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
+                    % (book, now, base)],
+                    "《%s》已从书架移除，缓存与 MOBI 一并清掉" % html.escape(name),
+                    base + "/opds/search?q={searchTerms}"))
             if path == "/update":
                 # 下载 / 更新：入队后台下载，然后回到书详情页（按钮会显示「更新中...」）。
                 # 不再自动跳进度页——KOReader 的 OPDS 页面是静态快照，进度不会自动刷新，
