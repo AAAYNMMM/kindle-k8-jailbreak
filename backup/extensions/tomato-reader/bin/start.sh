@@ -37,7 +37,6 @@ while [ $i -lt 12 ]; do
   sleep 1
   i=$((i + 1))
   if grep -q "listening" "$LOG" 2>/dev/null; then
-    IP=$(ifconfig 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p' | grep -v '^127' | head -1)
     echo "========================================"
     if [ "$WAS_RUN" = "1" ]; then
       echo "番茄阅读服务已重启，新代码生效"
@@ -46,8 +45,8 @@ while [ $i -lt 12 ]; do
     else
       echo "番茄阅读服务已启动"
       echo "KOReader: OPDS 目录 -> 番茄阅读"
-      [ -n "$IP" ] && echo "本机地址: http://$IP:8080"
-      show "TND service: STARTED" "OPDS: 127.0.0.1:8080" "${IP:+IP $IP:8080}"
+      echo "服务只在本机监听: http://127.0.0.1:8080"
+      show "TND service: STARTED" "OPDS: 127.0.0.1:8080"
     fi
     echo "========================================"
     exit 0

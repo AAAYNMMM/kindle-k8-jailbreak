@@ -4,13 +4,14 @@
 KUAL 启动后在 Kindle 浏览器访问 http://127.0.0.1:8080 即可按章阅读，
 后台自动预取下一章，翻页基本零等待。
 
-只用标准库，兼容 Python 3.6+。
+只用标准库，兼容 Python 3.7+（ThreadingHTTPServer 需 3.7+）。
 """
 import glob
 import hashlib
 import html
 import json
 import os
+import queue
 import re
 import shutil
 import sys
@@ -18,7 +19,6 @@ import threading
 import time
 import traceback
 import urllib.parse
-import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -76,16 +76,54 @@ def load_json(path, default=None):
 
 
 def save_json(path, obj):
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(obj, f, ensure_ascii=False)
-    os.replace(tmp, path)
+    # 临时名带 pid+线程id，避免多线程并发写同一文件时共用同一个 .tmp 互相覆盖。
+    tmp = "%s.tmp.%d.%d" % (path, os.getpid(), threading.get_ident())
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(obj, f, ensure_ascii=False)
+            f.flush()
+        os.replace(tmp, path)
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+_save_locks = {}
+_save_locks_guard = threading.Lock()
+
+
+def _save_lock(path):
+    with _save_locks_guard:
+        return _save_locks.setdefault(path, threading.Lock())
+
+
+def update_json(path, default, mutate):
+    """锁内 load -> mutate -> save，避免多线程并发读改写丢数据（meta/recent/books）。"""
+    lock = _save_lock(path)
+    with lock:
+        obj = load_json(path, default)
+        if obj is None:
+            obj = default
+        if mutate(obj):
+            save_json(path, obj)
+        return obj
+
+
+_LOG_MAX = 2 * 1024 * 1024   # tnd.log 超过 2MB 就轮转一份 .1，避免无限增长
 
 
 def _log(msg):
-    """追加到 tnd.log，排查时不用猜。"""
+    """追加到 tnd.log，超过上限轮转一份 .1。"""
     try:
-        with open(os.path.join(BASE_DIR, "tnd.log"), "a", encoding="utf-8") as f:
+        path = os.path.join(BASE_DIR, "tnd.log")
+        try:
+            if os.path.getsize(path) > _LOG_MAX:
+                os.replace(path, path + ".1")
+        except OSError:
+            pass
+        with open(path, "a", encoding="utf-8") as f:
             f.write("%s %s\n" % (time.strftime("%m-%d %H:%M:%S"), msg))
     except Exception:
         pass
@@ -106,20 +144,13 @@ def get_device():
 
 
 def _toc_fetch(book_id):
-    """目录接口：不校验证书（Kindle 时钟可能偏差，避免 TLS 失败）。"""
-    req = urllib.request.Request(TOC_URL % book_id,
-                                 headers={"User-Agent": "Mozilla/5.0"})
-    ctx = None
-    try:
-        import ssl
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-    except Exception:
-        pass
-    with urllib.request.urlopen(req, timeout=8,
-                                **({"context": ctx} if ctx else {})) as r:
-        return json.loads(r.read().decode("utf-8", "replace"))
+    """目录接口：走 tndlib 的连接池（复用 TLS 连接）；tndlib 已不校验证书，
+    Kindle 时钟可能偏差也不至于 TLS 失败。"""
+    code, resp = T.http_request(TOC_URL % book_id,
+                                headers={"User-Agent": "Mozilla/5.0"}, timeout=8)
+    if code != 200:
+        raise IOError("目录接口 HTTP %s" % code)
+    return json.loads(resp.decode("utf-8", "replace"))
 
 
 def get_toc(book_id, allow_net=True, refresh=False):
@@ -127,13 +158,15 @@ def get_toc(book_id, allow_net=True, refresh=False):
 
     refresh=True 时强制联网重拉（追更后要看新章），但网络失败仍回退旧缓存，不让整页崩掉。
     """
-    if not refresh and book_id in _toc_cache:
-        return _toc_cache[book_id]
+    if not refresh:
+        hit = _toc_cache.get(book_id)
+        if hit:
+            return hit
     path = os.path.join(TOC_DIR, "%s.json" % book_id)
     disk = load_json(path) or {}
     disk_ch = disk.get("chapters") or []
     if not refresh and disk_ch:
-        _toc_cache[book_id] = disk_ch
+        _toc_put(book_id, disk_ch)
         return disk_ch
     if not allow_net:
         return disk_ch
@@ -148,7 +181,7 @@ def get_toc(book_id, allow_net=True, refresh=False):
                     chapters.append({"id": str(c.get("itemId") or ""),
                                      "title": c.get("title") or ""})
             if chapters:
-                _toc_cache[book_id] = chapters
+                _toc_put(book_id, chapters)
                 save_json(path, {"ts": time.time(), "chapters": chapters})
                 if refresh and disk_ch:
                     _log("toc refresh %s %d -> %d 章" % (book_id, len(disk_ch), len(chapters)))
@@ -162,7 +195,7 @@ def get_toc(book_id, allow_net=True, refresh=False):
         time.sleep(0.6 * (attempt + 1))
     if disk_ch:
         _log("toc fallback disk %s %d 章（网络失败）" % (book_id, len(disk_ch)))
-        _toc_cache[book_id] = disk_ch
+        _toc_put(book_id, disk_ch)
         return disk_ch
     if last is not None:
         raise last
@@ -293,10 +326,11 @@ def render_chapter(book_id, idx):
 
 
 def remember(book_id, idx, name):
-    recent = load_json(RECENT_FILE, {}) or {}
-    recent[book_id] = {"name": name or "", "idx": idx, "ts": int(time.time())}
+    def _mut(recent):
+        recent[book_id] = {"name": name or "", "idx": idx, "ts": int(time.time())}
+        return True
     try:
-        save_json(RECENT_FILE, recent)
+        update_json(RECENT_FILE, {}, _mut)
     except Exception:
         pass
 
@@ -342,6 +376,22 @@ def render_home():
 
 # ---------------------------------------------------------------- OPDS / EPUB
 _meta_cache = {}
+# 内存缓存上限：Kindle 只有 512MB（空闲常不到 50MB），meta/目录缓存不能无界增长。
+# 目录一份上千章要几十~几百 KB，所以 toc 上限比 meta 低。逐出最久未用（插入序最老）。
+META_CACHE_MAX = 256
+TOC_CACHE_MAX = 64
+
+
+def _meta_put(book_id, rec):
+    _meta_cache[book_id] = rec
+    while len(_meta_cache) > META_CACHE_MAX:
+        _meta_cache.pop(next(iter(_meta_cache)), None)
+
+
+def _toc_put(book_id, chapters):
+    _toc_cache[book_id] = chapters
+    while len(_toc_cache) > TOC_CACHE_MAX:
+        _toc_cache.pop(next(iter(_toc_cache)), None)
 
 
 def book_meta(book_id, allow_net=True):
@@ -349,12 +399,13 @@ def book_meta(book_id, allow_net=True):
 
     allow_net=False 时只用缓存，保证书架页秒开，绝不在网络差时转圈。
     """
-    if book_id in _meta_cache:
-        return _meta_cache[book_id]
+    hit = _meta_cache.get(book_id)
+    if hit:
+        return hit
     all_meta = load_json(META_FILE, {}) or {}
     hit = all_meta.get(book_id) or {}
     if hit.get("total"):
-        _meta_cache[book_id] = hit
+        _meta_put(book_id, hit)
         return hit
     if not allow_net:
         return {"id": book_id, "name": hit.get("name") or "",
@@ -366,11 +417,13 @@ def book_meta(book_id, allow_net=True):
     except Exception:
         meta = {"id": book_id, "name": hit.get("name") or book_id,
                 "author": hit.get("author") or "", "total": 0}
-    _meta_cache[book_id] = meta
+    _meta_put(book_id, meta)
     if meta["total"]:
-        all_meta[book_id] = meta
+        def _merge(all_meta):
+            all_meta[book_id] = meta
+            return True
         try:
-            save_json(META_FILE, all_meta)
+            update_json(META_FILE, {}, _merge)
         except Exception:
             pass
     return meta
@@ -395,15 +448,17 @@ def add_book(book_id):
     book_id = str(book_id)
     if not book_id.isdigit():
         return False
-    cfg = load_json(BOOKS_FILE, {}) or {}
-    books = [str(b) for b in (cfg.get("books") or []) if str(b).isdigit()]
-    if book_id in books:
+
+    def _mut(cfg):
+        books = [str(b) for b in (cfg.get("books") or []) if str(b).isdigit()]
+        if book_id in books:
+            return False   # 已存在，无需写盘
+        books.append(book_id)
+        cfg["books"] = books
         return True
-    books.append(book_id)
-    cfg["books"] = books
     try:
-        save_json(BOOKS_FILE, cfg)
-        _log("add book %s（书架共 %d 本）" % (book_id, len(books)))
+        update_json(BOOKS_FILE, {}, _mut)
+        _log("add book %s" % book_id)
     except Exception as exc:
         _log("add book fail %s %s" % (book_id, exc))
         return False
@@ -417,23 +472,26 @@ def remove_book(book_id):
     title = m.get("name") or ""
 
     changed = False
-    cfg = load_json(BOOKS_FILE, {}) or {}
-    books = [str(b) for b in (cfg.get("books") or []) if str(b) != book_id]
-    cfg["books"] = books
+    def _mut_books(cfg):
+        books = [str(b) for b in (cfg.get("books") or []) if str(b) != book_id]
+        cfg["books"] = books
+        return True
     try:
-        save_json(BOOKS_FILE, cfg)
+        update_json(BOOKS_FILE, {}, _mut_books)
         changed = True
     except Exception as exc:
         _log("remove book fail %s %s" % (book_id, exc))
 
     # recent 也会被书单读出来，一并清掉，否则删了又冒出来
-    recent = load_json(RECENT_FILE, {}) or {}
-    if book_id in recent:
-        recent.pop(book_id, None)
-        try:
-            save_json(RECENT_FILE, recent)
-        except Exception:
-            pass
+    def _mut_recent(recent):
+        if book_id in recent:
+            recent.pop(book_id, None)
+            return True
+        return False
+    try:
+        update_json(RECENT_FILE, {}, _mut_recent)
+    except Exception:
+        pass
 
     # data 缓存：章节 / 目录 / 追更状态 / 整本 epub / 分章 xhtml
     n = 0
@@ -452,13 +510,15 @@ def remove_book(book_id):
                 pass
 
     # meta.json 里去掉这条
-    all_meta = load_json(META_FILE, {}) or {}
-    if book_id in all_meta:
-        all_meta.pop(book_id, None)
-        try:
-            save_json(META_FILE, all_meta)
-        except Exception:
-            pass
+    def _mut_meta(all_meta):
+        if book_id in all_meta:
+            all_meta.pop(book_id, None)
+            return True
+        return False
+    try:
+        update_json(META_FILE, {}, _mut_meta)
+    except Exception:
+        pass
 
     # documents 里的 mobi / epub（彻底删，释放书库空间）
     if title:
@@ -542,22 +602,23 @@ def search_books(keyword, page=0):
     # 顺手把搜索到的完整信息记进 meta.json：详情页点开时断网也能看到简介，
     # 不再只留书名作者章数三个字段（旧版详情页因此只剩「下载」按钮，像没内容）。
     if books:
-        all_meta = load_json(META_FILE, {}) or {}
-        for b in books:
-            if b["total"]:
-                old = all_meta.get(b["id"]) or {}
-                rec = {"id": b["id"], "name": b["name"],
-                       "author": b["author"], "total": b["total"]}
-                for k in ("words", "score", "done", "category", "abstract"):
-                    if b.get(k):
-                        rec[k] = b[k]
-                # 已经下过的书，目录章数以本地为准，别被搜索页的旧数字盖掉
-                if old.get("total") and old.get("name") == b["name"]:
-                    rec["total"] = old["total"]
-                all_meta[b["id"]] = rec
-                _meta_cache[b["id"]] = rec
+        def _merge(all_meta):
+            for b in books:
+                if b["total"]:
+                    old = all_meta.get(b["id"]) or {}
+                    rec = {"id": b["id"], "name": b["name"],
+                           "author": b["author"], "total": b["total"]}
+                    for k in ("words", "score", "done", "category", "abstract"):
+                        if b.get(k):
+                            rec[k] = b[k]
+                    # 已经下过的书，目录章数以本地为准，别被搜索页的旧数字盖掉
+                    if old.get("total") and old.get("name") == b["name"]:
+                        rec["total"] = old["total"]
+                    all_meta[b["id"]] = rec
+                    _meta_put(b["id"], rec)
+            return True
         try:
-            save_json(META_FILE, all_meta)
+            update_json(META_FILE, {}, _merge)
         except Exception:
             pass
     try:
@@ -570,6 +631,12 @@ def search_books(keyword, page=0):
 # ---------------------------------------------------------------- 整本预热 + 整本 EPUB
 _warm_lock = threading.Lock()
 _warming = set()
+# 全局下载队列：单本「下载/更新」和「一键更新全部」都进同一个队列，由一个后台线程
+# 串行执行。同一时刻只有一本书在下载，避免多书并发把番茄服务端的全局令牌桶挤爆
+# （服务端按设备/账号维度限流，多书并发会被整段拒绝、惩罚加倍延长）。
+_update_queue = queue.Queue()
+_update_loop_started = False
+_update_loop_lock = threading.Lock()
 # 本次刚下到的章节 xhtml，直接留在内存里交给打包步骤。
 # 以前是「先写 xhtml 文件 -> 打包时再逐个读回来」，1496 章在 Kindle 的 FAT32 上
 # 光这一来一回就够几十秒；现在省掉写盘，也省掉读回。
@@ -585,7 +652,7 @@ def safe_name(name):
 
 
 def doc_path(book_title):
-    """老版本在 documents 里落过的 EPUB 路径（现在只用于清理）。"""
+    """documents 里的 EPUB 路径（KOReader 用）。"""
     return os.path.join(DOC_DIR, "%s（连载）.epub" % safe_name(book_title))
 
 
@@ -594,13 +661,12 @@ def mobi_path(book_title):
     return os.path.join(DOC_DIR, "%s（连载）.mobi" % safe_name(book_title))
 
 
-def _drop_legacy_epub(book_title):
-    """documents 里那份同名 epub 已经不用了，留着只会让书库出现两本同名书。"""
-    p = doc_path(book_title)
+def _rm_stale(path):
+    """删除书名变更后残留的旧文件（书名变 -> 新文件名 -> 旧文件留在 documents）。"""
     try:
-        if os.path.exists(p):
-            os.remove(p)
-            _log("清掉 documents 里的旧 epub：%s" % os.path.basename(p))
+        if path and os.path.exists(path):
+            os.remove(path)
+            _log("清理旧书名残留：%s" % os.path.basename(path))
     except OSError:
         pass
 
@@ -648,20 +714,43 @@ def _cached(book_id, i):
 
 
 def update_book(book_id, workers=None):
-    """检查更新并补齐：刷目录 -> 只拉本地缺的章 -> 重写同一个 documents 文件。幂等。"""
+    """把书加入全局下载队列，按入队顺序串行更新。幂等（已在队列/下载中则跳过）。
+
+    只拉本地缺的章（幂等），同一时刻全局只有一本书在下载，避免挤爆服务端。
+    """
+    book_id = str(book_id)
     with _warm_lock:
         if book_id in _warming:
             return False
         _warming.add(book_id)
-    threading.Thread(target=_update_worker,
-                     args=(book_id, int(workers or FETCH_WORKERS)),
-                     daemon=True).start()
+    # 先落「排队中」状态，进度页能看到它还没开始、在等前面的书（放锁外，_save_warm 内部会加锁）
+    _save_warm(book_id, state="queued",
+               msg="已加入下载队列，等前面的书下完自动开始")
+    _start_update_loop()
+    _update_queue.put((book_id, int(workers or FETCH_WORKERS)))
     return True
 
 
-def warm_all(book_id, workers=None):
-    """旧名字，保留兼容。"""
-    return update_book(book_id, workers)
+def _start_update_loop():
+    """确保全局下载调度线程已启动（只启动一次）。"""
+    global _update_loop_started
+    with _update_loop_lock:
+        if _update_loop_started:
+            return
+        _update_loop_started = True
+    threading.Thread(target=_update_loop, daemon=True).start()
+
+
+def _update_loop():
+    """全局唯一的下载调度线程：按入队顺序串行执行每本书的更新。"""
+    while True:
+        book_id, workers = _update_queue.get()
+        try:
+            _update_worker(book_id, workers)
+        except Exception:
+            pass
+        finally:
+            _update_queue.task_done()
 
 
 def _update_worker(book_id, workers):
@@ -687,16 +776,10 @@ def _update_worker(book_id, workers):
         okc = [have]
         lock = threading.Lock()
         stop_ev = threading.Event()
-        # 服务端是「给一批 + 长时间拒绝」的桶：一口气放行约 100~110 章，之后全空响应；
-        # 被拒后继续撞会让惩罚继续加长（实测连撞 300 次后静默 90 秒只放出 1 章）。
-        # 所以策略只有两条：
-        #   1) 额度在的时候满速吃干净（本机实测 8 并发约 50 章/秒）
-        #   2) 一撞到拒绝就让全体立刻停手，不再试探，记下多久之后再来
-        # 服务端是「令牌桶 + 速率限制」：短时间能爆到 50 章/秒，但累计约 110 次
-        # 就开始全空响应，而且被拒之后继续撞会让惩罚成倍延长（实测连撞 300 次后，
-        # 静默 90 秒只放出 1 章）。灌满再停的做法等于每轮都在惹毛它。
-        # 所以改成匀速：从 RATE_MIN 起步，连续顺利就慢慢加速，一被拒立刻减速一半
-        # 并暂停一会儿，让它自己停到「服务端能持续供应」的那个速度上，然后一直下。
+        # 服务端是令牌桶 + 速率限制：一口气放行约 100~110 章后开始全空响应，被拒后
+        # 继续撞会让惩罚成倍延长（实测连撞 300 次后静默 90 秒只放出 1 章）。所以策略是
+        # 匀速起步、顺利则慢慢加速、一被拒立刻减速一半并暂停，让自己停到服务端能持续
+        # 供应的那个速度上一直下，绝不灌满惹毛它。
         st = warm_state(book_id)
         # 速率单位跟着变：一章一请求时是「章/秒」，批量时是「包/秒」。
         RATE_MIN = float(os.environ.get("TND_RATE_MIN", "1.0"))
@@ -856,7 +939,11 @@ def _update_worker(book_id, workers):
                 with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
                     list(ex.map(one, todo))
             _queue.put(None)
+            # 最多等解码线程 180s；超时说明解码极慢（FAT32 写盘），正文其实已逐章落盘，
+            # build_snapshot 会从磁盘缓存兜底，不丢数据，这里只记一条告警。
             dec.join(180)
+            if dec.is_alive():
+                _log("update %s 解码线程 180s 未结束，改用磁盘缓存打包" % book_id)
             spent = max(time.time() - t0, 0.001)
             _log("update fetch %s %d/%d 章 %.1fs（%.1f 章/s，请求 %d 次）"
                  % (book_id, okc[0], total, spent, okc[0] / spent, reqs[0]))
@@ -1012,6 +1099,9 @@ def _snapshot_epub(book_id, upto=None):
         return upto, total
 
     st = warm_state(book_id)
+    old_title = st.get("snap_title")
+    if old_title and old_title != meta["name"]:
+        _rm_stale(doc_path(old_title))
     prev = min(int(st.get("snap_upto") or 0), upto)
     ok_sig = bool(prev) and st.get("snap_sig") == _titles_sig(titles[:prev])
     ok_old = not [i for i in (st.get("snap_missing") or []) if i < prev]
@@ -1117,6 +1207,9 @@ def _publish_mobi(book_id, titles, upto, meta):
         return
     path = mobi_path(meta["name"])
     st = warm_state(book_id)
+    old_title = st.get("snap_mobi_title")
+    if old_title and old_title != meta["name"]:
+        _rm_stale(mobi_path(old_title))
     prev = int(st.get("snap_mobi") or 0)
     # 上一轮因为服务端限额留下过缺章（占位文字）：这次必须整本重写，
     # 否则「章数没变」会直接跳过，占位永远换不成正文
@@ -1184,25 +1277,6 @@ def build_snapshot(book_id, upto=None):
     except Exception as exc:
         _log("mobi step fail %s %s" % (book_id, exc))
     return upto, total
-
-
-def total_chapters(book_id):
-    try:
-        return len(get_toc(book_id))
-    except Exception:
-        return 0
-
-
-def build_full(book_id):
-    """整本：复用 build_snapshot，产物即 full_path。"""
-    path = full_path(book_id)
-    if full_ready(book_id):
-        return path
-    total = total_chapters(book_id)
-    upto, _ = build_snapshot(book_id, upto=total or None)
-    if total and upto < total:
-        raise ValueError("章节不齐，暂不能出整本")
-    return path
 
 
 def _atom(title, self_href, entries, subtitle="", search_href=""):
@@ -1351,11 +1425,20 @@ def opds_root(base):
                  base + "/opds/search?q={searchTerms}")
 
 
+_backfill_done = set()   # 已扫描过搜索缓存的 book_id，避免每次打开详情页都全量扫一遍
+
+
 def _fill_meta_from_search(book_id, meta):
     """老版本搜索时 meta 只存了书名作者章数，简介等还在 search 缓存里。
-    这里按书号回填一次并落盘，详情页不用联网也能把书介绍全。"""
+
+    每个书号只全量扫一次搜索缓存回填；之后的新搜索信息由 search_books 直接写 meta.json，
+    这里不必再扫。
+    """
     if all(meta.get(k) for k in ("abstract", "words", "score", "category")):
         return meta
+    if book_id in _backfill_done:
+        return meta
+    _backfill_done.add(book_id)
     for fn in os.listdir(SEARCH_DIR):
         if not fn.endswith(".json"):
             continue
@@ -1370,11 +1453,13 @@ def _fill_meta_from_search(book_id, meta):
                 if b.get(k) and not meta.get(k):
                     meta[k] = b[k]
             if meta.get("abstract"):
-                all_meta = load_json(META_FILE, {}) or {}
-                all_meta[str(book_id)] = meta
-                _meta_cache[str(book_id)] = meta
+                final = meta
+                def _merge(all_meta):
+                    all_meta[str(book_id)] = final
+                    return True
                 try:
-                    save_json(META_FILE, all_meta)
+                    update_json(META_FILE, {}, _merge)
+                    _meta_put(str(book_id), final)
                 except Exception:
                     pass
                 return meta
@@ -1465,7 +1550,8 @@ def opds_warm(base, book_id):
         left = (total - done) / rate
         eta = "，预计还需 %d 分 %d 秒" % (int(left) // 60, int(left) % 60) if left >= 60 \
             else "，预计还需 %d 秒" % int(left)
-    msg = {"checking": "正在核对目录，看有没有新章…",
+    msg = {"queued": "已加入下载队列，等前面的书下完自动开始…",
+           "checking": "正在核对目录，看有没有新章…",
            "running": "本次需拉 %d 章，已就绪 %d/%d%s；可以退回继续看书，不影响后台"
                       % (newly, done, total, eta),
            "cooling": "服务端限流（约每 100 章要停 20 秒），已就绪 %d/%d%s，会自动继续"
@@ -1504,7 +1590,7 @@ def opds_update_all(base):
     if started:
         names = [book_meta(bid, allow_net=False)["name"] or bid for bid in started]
         entries.append(
-            '<entry><title>已开始更新 %d 本</title><id>urn:tnd:ua:started</id>'
+            '<entry><title>已加入队列 %d 本（逐本顺序更新）</title><id>urn:tnd:ua:started</id>'
             '<updated>%s</updated><content type="text">%s</content>'
             '<link rel="subsection" href="%s/opds" '
             'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
@@ -1523,7 +1609,7 @@ def opds_update_all(base):
             '<link rel="subsection" href="%s/opds/search?q={searchTerms}" '
             'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
             % (now, base))
-    msg = "已触发 %d 本，逐本核对目录并只补新章；可退回继续看书" % len(started)
+    msg = "已排队 %d 本，逐本顺序核对目录、只补新章；可退回继续看书" % len(started)
     return _atom("一键更新全部", base + "/update_all", entries, msg)
 
 
@@ -1555,17 +1641,45 @@ class Handler(BaseHTTPRequestHandler):
         size = os.path.getsize(path)
         # KOReader 会对 filename 做 urlDecode，所以这里百分号编码传中文名
         enc = urllib.parse.quote(filename, safe="")
-        self.send_response(200)
+        # 支持 HTTP Range，让 KOReader 下载大 epub 中断后能断点续传
+        start, end, status = 0, size - 1, 200
+        rng = self.headers.get("Range")
+        if rng and rng.startswith("bytes="):
+            try:
+                spec = rng[6:].split("-", 1)
+                if spec[0] == "":
+                    # 后缀范围：bytes=-N 取最后 N 字节
+                    n = int(spec[1])
+                    start, end = max(0, size - n), size - 1
+                else:
+                    start = int(spec[0])
+                    end = int(spec[1]) if spec[1] else size - 1
+                if start > end or start >= size:
+                    self.send_response(416)
+                    self.send_header("Content-Range", "bytes */%d" % size)
+                    self.end_headers()
+                    return
+                end = min(end, size - 1)
+                status = 206
+            except ValueError:
+                start, end, status = 0, size - 1, 200
+        self.send_response(status)
         self.send_header("Content-Type", "application/epub+zip")
-        self.send_header("Content-Length", str(size))
+        self.send_header("Accept-Ranges", "bytes")
+        if status == 206:
+            self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+        self.send_header("Content-Length", str(end - start + 1))
         self.send_header("Content-Disposition", 'attachment; filename="%s"' % enc)
         self.end_headers()
         with open(path, "rb") as f:
-            while True:
-                chunk = f.read(65536)
+            f.seek(start)
+            remaining = end - start + 1
+            while remaining > 0:
+                chunk = f.read(min(65536, remaining))
                 if not chunk:
                     break
                 self.wfile.write(chunk)
+                remaining -= len(chunk)
 
     def base_url(self):
         host = self.headers.get("Host") or ("127.0.0.1:%d" % PORT)
@@ -1672,11 +1786,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_err("页面不存在", 404)
         except Exception as exc:
             traceback.print_exc()
-            return self.send_err("%s: %s" % (type(exc).__name__, exc))
+            try:
+                self.send_err("%s: %s" % (type(exc).__name__, exc))
+            except Exception:
+                # 客户端可能已断开（关掉 KOReader），此时再写响应会抛 BrokenPipe；
+                # 静默吞掉，别让二次异常污染日志。
+                pass
 
 
 def main():
-    srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    # 只监听本机回环地址：番茄服务只给 Kindle 自己（KOReader 连 127.0.0.1）用，
+    # 不暴露到局域网，避免同网段其他设备能远程删书、触发下载或读取缓存内容。
+    srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     sys.stderr.write("TND listening on 0.0.0.0:%d\n" % PORT)
     try:
         srv.serve_forever()

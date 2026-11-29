@@ -832,14 +832,18 @@ def new_device():
     device_id, install_id = device_register(info)
     secret = register_key(device_id, install_id)
     return {"deviceId": device_id, "installId": install_id, "secretKey": secret,
-            "cdid": info["cdid"], "openudid": info["openudid"]}
+            "deviceType": info["deviceType"], "cdid": info["cdid"],
+            "openudid": info["openudid"]}
 
 
 # ============================ 正文 ============================
 def base_query(device):
+    # device_type 统一用注册时自报的型号（new_device 存的 deviceType），别写死另一个
+    # "Honor10"，否则同一设备一会儿报小米一会儿报华为，易被风控判为异常。
+    dtype = device.get("deviceType") or "MI 12"
     return [
         "aid=1967", "app_name=novelapp", "channel=0", "device_platform=android",
-        "device_id=%s" % device["deviceId"], "device_type=Honor10",
+        "device_id=%s" % device["deviceId"], "device_type=%s" % dtype,
         "os_version=0", "version_code=66.9", "novel_text_type=0",
     ]
 
