@@ -585,7 +585,10 @@ def search_books(keyword, page=0):
                 "total": int(bd.get("serial_count") or 0),
                 "words": int(bd.get("word_number") or 0),
                 "score": str(bd.get("score") or "").strip(),
-                "done": str(bd.get("creation_status") or "0") == "1",
+                # creation_status：番茄 API 语义是 "0"=已完结、"1"=连载中（字段名是「创作状态」，
+                # 0 表示创作结束）。之前写成 == "1" 正好反了，导致完结显示连载、连载显示完结。
+                # 缺失时默认 "1"（连载），避免未知状态误判成完结。
+                "done": str(bd.get("creation_status") or "1") == "0",
                 "category": re.sub(r"\s+", " ", bd.get("category") or "").strip(),
                 "abstract": re.sub(r"\s+", " ", bd.get("abstract") or "").strip()[:150],
             })
@@ -1364,18 +1367,16 @@ def opds_warm(base, book_id):
     elif state == "packing":
         head = "章节齐了，正在写入书库…"
     elif state == "error":
-        head = "出错了，点「返回」重试"
+        head = "出错了，回书详情页重试"
     else:  # running / cooling / limited
         head = "%d%%（%d/%d 章）" % (pct, done, total)
+    # 进度页只放一条「进度信息」，不可点：无 link、无 content（与书详情页信息行同款，
+    # KOReader 对带 content 的条目会渲染成可点）。返回靠 KOReader 自带返回键，不再放
+    # 「返回书详情」条目。详细状态 msg 走 feed 的 subtitle。
     entries = [
         '<entry><title>%s</title><id>urn:tnd:updstate:%s</id>'
-        '<updated>%s</updated><content type="text">%s</content></entry>'
-        % (html.escape(head), book_id, now, html.escape(msg)),
-        '<entry><title>返回书详情</title><id>urn:tnd:back:%s</id>'
-        '<updated>%s</updated>'
-        '<link rel="subsection" href="%s/opds/book?book=%s" '
-        'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
-        % (book_id, now, base, book_id),
+        '<updated>%s</updated></entry>'
+        % (html.escape(head), book_id, now),
     ]
     return _atom("下载 / 更新", "%s/warm?book=%s" % (base, book_id), entries, msg)
 
