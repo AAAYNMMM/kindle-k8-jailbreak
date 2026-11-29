@@ -1303,29 +1303,25 @@ def opds_book(base, book_id):
             'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
             % (book_id, now, base, book_id))
     else:
-        # 已收藏：下载 / 更新（智能按钮，按是否下过自动切换）+ 删除
+        # 已收藏：查看状态 + 下载/更新（固定文案，按是否下过切换）+ 删除
         ws = warm_state(book_id)
         snap = int(ws.get("snap_mobi") or 0)
-        state = ws.get("state") or "idle"
-        busy = state in ("queued", "checking", "running", "cooling", "limited",
-                         "packing", "pending")
-        if busy:
-            # 下载中：点一下进 /warm 手动看一次进度快照（不重复触发下载）
-            head = "更新中..."
-            act = "%s/warm?book=%s" % (base, book_id)
-        elif snap:
-            head = "更新"
-            act = "%s/update?book=%s" % (base, book_id)
-        else:
-            head = "下载"
-            act = "%s/update?book=%s" % (base, book_id)
+        # 「查看状态」始终在最上，点进 /warm 看下载进度、是否下载完成
+        entries.append(
+            '<entry><title>查看状态</title><id>urn:tnd:warm:%s</id><updated>%s</updated>'
+            '<content type="text">查看本书下载进度、是否下载完成</content>'
+            '<link rel="subsection" href="%s/warm?book=%s" '
+            'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
+            % (book_id, now, base, book_id))
+        # 下载/更新：固定文案，点一下直接触发下载并回书架，不再显示「更新中/下载中」
+        head = "更新" if snap else "下载"
         entries.append(
             '<entry><title>%s</title><id>urn:tnd:upd:%s</id><updated>%s</updated>'
             '<content type="text">只拉本地没有的章节；书库 documents 里生成 .mobi'
             '（Kindle 自带阅读器直接读），已下过的章节不会重下</content>'
-            '<link rel="subsection" href="%s" '
+            '<link rel="subsection" href="%s/update?book=%s" '
             'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
-            % (head, book_id, now, act))
+            % (head, book_id, now, base, book_id))
         entries.append(
             '<entry><title>删除</title><id>urn:tnd:del:%s</id><updated>%s</updated>'
             '<content type="text">删书架登记、分章缓存、documents 里的 mobi，不可恢复</content>'
@@ -1525,35 +1521,25 @@ class Handler(BaseHTTPRequestHandler):
                 add_book(book)
                 return self.send_atom(opds_book(base, book))
             if path == "/del":
+                # 删除后直接回书架，书已从列表消失。不再弹「删除成功」提示页——
+                # 那条提示页在 KOReader 里会触发「找不到」弹窗，删都删了没必要再多一步。
                 base = self.base_url()
                 book = (qs.get("book") or [""])[0]
                 if not book.isdigit():
                     return self.send_atom(opds_root_error(base, "书号不合法"), 400)
-                name = (book_meta(book, allow_net=False) or {}).get("name") or book
                 remove_book(book)
-                now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-                return self.send_atom(_atom("删除成功", "%s/del?book=%s" % (base, book), [
-                    # 纯提示：无 link 无 content，KOReader 才渲染成不可点（只显示一行）
-                    '<entry><title>删除成功《%s》</title><id>urn:tnd:delok:%s</id>'
-                    '<updated>%s</updated></entry>' % (html.escape(name), book, now),
-                    '<entry><title>返回书架</title><id>urn:tnd:delback:%s</id>'
-                    '<updated>%s</updated>'
-                    '<link rel="subsection" href="%s/opds" '
-                    'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
-                    % (book, now, base)],
-                    "《%s》已从书架移除，缓存与 MOBI 一并清掉" % html.escape(name),
-                    base + "/opds/search?q={searchTerms}"))
+                return self.send_atom(opds_root(base))
             if path == "/update":
-                # 下载 / 更新：入队后台下载，然后回到书详情页（按钮会显示「更新中...」）。
-                # 不再自动跳进度页——KOReader 的 OPDS 页面是静态快照，进度不会自动刷新，
-                # 显示一个不会动的百分比反而误导用户。想看进度，点详情页的「更新中...」。
+                # 下载 / 更新：直接入队后台下载，然后回书架首页（不进次级目录）。
+                # 想看进度，点书的详情页里的「查看状态」。按钮文案固定为「更新/下载」，
+                # 不再动态变成「更新中...」——那个状态只会让用户困惑（见 /warm 的说明）。
                 book = (qs.get("book") or [""])[0]
                 if not book.isdigit():
                     return self.send_atom(opds_root_error(self.base_url(), "书号不合法"), 400)
                 update_book(book)
-                return self.send_atom(opds_book(self.base_url(), book))
+                return self.send_atom(opds_root(self.base_url()))
             if path == "/warm":
-                # 只读进度快照（不触发下载）：由书详情页「更新中...」点进来手动看一次。
+                # 只读进度快照（不触发下载）：由书详情页「查看状态」点进来手动看一次。
                 book = (qs.get("book") or [""])[0]
                 if not book.isdigit():
                     return self.send_atom(opds_root_error(self.base_url(), "书号不合法"), 400)
