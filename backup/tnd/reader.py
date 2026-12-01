@@ -1410,47 +1410,49 @@ def opds_warm(base, book_id):
         left = (total - done) / rate
         eta = "，预计还需 %d 分 %d 秒" % (int(left) // 60, int(left) % 60) if left >= 60 \
             else "，预计还需 %d 秒" % int(left)
-    msg = {"queued": "已加入下载队列，等前面的书下完自动开始…",
-           "checking": "正在核对目录，看有没有新章…",
-           "running": "本次需拉 %d 章，已就绪 %d/%d%s；可以退回继续看书，不影响后台"
-                      % (newly, done, total, eta),
-           "cooling": "服务端限流（约每 100 章要停 20 秒），已就绪 %d/%d%s，会自动继续"
-                      % (done, total, eta),
-           "packing": "章节齐了，正在写入书库文件…",
-           "pending": "已下 %d/%d 章，剩 %d 章，稍后自动接着下（已装进书库）"
-                      % (done, total, total - done),
-           "limited": st.get("msg") or ("服务端额度用完：已下 %d/%d 章，稍后自动接着下"
-                                        % (done, total)),
-           "done": "完成：本地 %d 章，书库里的书已更新，重开即见新章" % done,
-           "error": "出错了：%s" % (st.get("msg") or "未知")}.get(state, "已开始")
-    if snap:
-        msg += "；书库里「%s（连载）」当前 %d 章" % (title or "本书", snap)
-    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    # 进度页是从书详情页「更新中...」手动点进来的快照。KOReader 不渲染 content，
-    # 所以状态只能写进 title；这条信息行不加 link（点它无效，纯展示），下面单独给「返回」。
+    # 进度页是点「查看状态」进来的快照。KOReader 只渲染 entry 的 <title>（不渲染
+    # content，也不显示 feed 的 subtitle），所以状态信息拆成多条「不可点」条目：
+    # 每条都是无 link、无 content 的纯 title 行，点它无效，返回靠 KOReader 自带返回键。
+    lines = []
     if state == "done":
-        head = "完成 %d 章" % done
+        lines.append("完成 %d 章" % done)
+        lines.append("书库里的书已更新，重开即见新章")
     elif state == "queued":
-        head = "排队中（等前面的书下完）…"
+        lines.append("排队中")
+        lines.append("等前面的书下完，自动开始")
     elif state == "checking":
-        head = "正在核对目录…"
+        lines.append("正在核对目录")
+        lines.append("看看有没有新章")
     elif state == "packing":
-        head = "章节齐了，正在写入书库…"
+        lines.append("正在写入书库")
+        lines.append("写进 documents 里的 .mobi")
     elif state == "pending":
-        head = "已下 %d/%d 章，剩 %d 章，稍后自动接着下" % (done, total, total - done)
+        lines.append("已下 %d/%d 章" % (done, total))
+        lines.append("剩 %d 章，稍后自动接着下（已装进书库）" % (total - done))
     elif state == "error":
-        head = "出错了，回书详情页重试"
-    else:  # running / cooling / limited
-        head = "%d%%（%d/%d 章）" % (pct, done, total)
-    # 进度页只放一条「进度信息」，不可点：无 link、无 content（与书详情页信息行同款，
-    # KOReader 对带 content 的条目会渲染成可点）。返回靠 KOReader 自带返回键，不再放
-    # 「返回书详情」条目。详细状态 msg 走 feed 的 subtitle。
+        lines.append("出错了")
+        lines.append("%s" % (st.get("msg") or "未知"))
+        lines.append("回书详情页重试")
+    elif state == "running":
+        lines.append("%d%%（%d/%d 章）" % (pct, done, total))
+        lines.append("本次需拉 %d 章%s" % (newly, eta))
+        lines.append("可以退回继续看书，不影响后台")
+    elif state == "cooling":
+        lines.append("%d%%（%d/%d 章）" % (pct, done, total))
+        lines.append("服务端限流，会自动继续%s" % eta)
+    else:  # limited / idle / 未知
+        lines.append("%d%%（%d/%d 章）" % (pct, done, total))
+        lines.append(st.get("msg") or "服务端额度用完，稍后自动接着下")
+    if snap:
+        lines.append("书库里「%s（连载）」当前 %d 章" % (title or "本书", snap))
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     entries = [
-        '<entry><title>%s</title><id>urn:tnd:updstate:%s</id>'
+        '<entry><title>%s</title><id>urn:tnd:updstate:%s:%d</id>'
         '<updated>%s</updated></entry>'
-        % (html.escape(head), book_id, now),
+        % (html.escape(ln), book_id, i, now)
+        for i, ln in enumerate(lines)
     ]
-    return _atom("下载 / 更新", "%s/warm?book=%s" % (base, book_id), entries, msg)
+    return _atom("下载 / 更新", "%s/warm?book=%s" % (base, book_id), entries)
 
 
 def opds_update_all(base):
