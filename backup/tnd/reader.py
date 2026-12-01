@@ -138,6 +138,33 @@ def get_device():
         return _device
 
 
+# 自动换设备号：正文接口被风控（整包空）时，重新注册一个新设备号，不用连电脑手改。
+# 换号后新身份从满额重新起步，比死等风控解除快得多。两次换号至少间隔一段时间，
+# 避免换号本身触发注册接口限流；同一轮更新最多换一次（由 _reject 里的 pace["rotated"] 控制）。
+_ROTATE_MIN_INTERVAL = float(os.environ.get("TND_ROTATE_INTERVAL", "300"))
+_last_rotate_ts = 0.0
+
+
+def rotate_device():
+    """重新注册一个新设备号并写回 device.json、刷新内存缓存，返回新 deviceId。
+
+    距上次换号不足 TND_ROTATE_INTERVAL 秒时返回 None（跳过）；注册失败抛异常，
+    由调用方决定是否收工。
+    """
+    global _device, _last_rotate_ts
+    now = time.time()
+    if now - _last_rotate_ts < _ROTATE_MIN_INTERVAL:
+        return None
+    old_id = str((get_device() or {}).get("deviceId") or "?")
+    dev = T.new_device()
+    save_json(DEVICE_FILE, dev)
+    with _device_lock:
+        _device = dev
+    _last_rotate_ts = now
+    _log("换设备号：%s -> %s" % (old_id, dev.get("deviceId")))
+    return dev.get("deviceId")
+
+
 def _toc_fetch(book_id):
     """目录接口：走 tndlib 的连接池（复用 TLS 连接）；tndlib 已不校验证书，
     Kindle 时钟可能偏差也不至于 TLS 失败。"""
@@ -765,9 +792,11 @@ def _update_worker(book_id, workers):
         RATE_MAX = float(os.environ.get("TND_RATE_MAX", "6" if BATCH > 1 else "12"))
         rate0 = float(os.environ.get("TND_RATE", "0")) or float(
             st.get("rate_hint") or (2.0 if BATCH > 1 else 3.0))
+        # 连续 ROTATE_AT 轮颗粒无收就尝试自动换设备号（很可能是设备号被风控）
+        ROTATE_AT = int(os.environ.get("TND_ROTATE_AT", "2"))
         pace = {"next": 0.0, "rate": max(RATE_MIN, min(rate0, RATE_MAX)),
                 "ok_run": 0, "pause": 0.0, "pauses": 0,
-                "mark": 0, "dead": 0}
+                "mark": 0, "dead": 0, "rotated": 0}
         reqs = [0]
 
         def _slot():
@@ -798,8 +827,10 @@ def _update_worker(book_id, workers):
             """被拒：立刻减速一半 + 暂停，绝不连撞。
 
             上一轮有进展说明只是速度太快（正常限流），歇一下按新速度继续；
-            上一轮颗粒无收说明是硬封禁，指数退避，连续几轮无进展才收工。
+            上一轮颗粒无收说明是硬封禁，指数退避；连续几轮无进展则先自动换
+            设备号（新身份满额起步），换不了或已换过才收工。
             """
+            rotate = False
             with lock:
                 pace["rate"] = max(RATE_MIN, pace["rate"] * 0.5)
                 pace["ok_run"] = 0
@@ -812,13 +843,39 @@ def _update_worker(book_id, workers):
                 else:
                     pace["dead"] += 1                # 没进展 -> 硬封禁，退更远
                     pause = min(base * (2 ** pace["dead"]), 900.0)
+                    if (pace["dead"] >= ROTATE_AT and pace["rotated"] == 0
+                            and os.environ.get("TND_AUTO_ROTATE", "1") != "0"):
+                        rotate = True                # 设备号很可能被风控，试换号
                 pace["pauses"] += 1
                 pace["pause"] = time.time() + pause
                 rate = pace["rate"]
                 over = pace["dead"] > 4
-            _save_warm(book_id, state="cooling", rate_hint=rate, pause=pause,
-                       done=n, msg="被限流，降到 %.1f %s/秒，停 %.0f 秒再试"
-                                   % (rate, UNIT, pause))
+            # 换号要联网注册（约 1 秒），放锁外做，别占着锁
+            new_id = None
+            if rotate:
+                try:
+                    new_id = rotate_device()
+                except Exception as re:
+                    _log("换设备号失败：%s" % re)
+                with lock:
+                    pace["rotated"] += 1             # 本轮只换一次，失败也算
+                    if new_id:
+                        # 新身份满额起步：清空限速/退避，别急着收工
+                        pace["rate"] = max(RATE_MIN, min(rate0, RATE_MAX))
+                        pace["dead"] = 0
+                        pace["pauses"] = 0
+                        pace["mark"] = n
+                        pace["pause"] = 0.0
+                        over = False
+                        rate = pace["rate"]
+            if new_id:
+                _save_warm(book_id, state="running", rate_hint=rate, pause=0,
+                           done=n, msg="已自动换新设备号，继续下载")
+                _log("已自动换新设备号 %s，满额重新起步" % new_id)
+            else:
+                _save_warm(book_id, state="cooling", rate_hint=rate, pause=pause,
+                           done=n, msg="被限流，降到 %.1f %s/秒，停 %.0f 秒再试"
+                                       % (rate, UNIT, pause))
             _log("被拒 %s：降到 %.2f %s/秒，暂停 %.0fs（已就绪 %d/%d）"
                  % (exc, rate, UNIT, pause, n, total))
             if over:
