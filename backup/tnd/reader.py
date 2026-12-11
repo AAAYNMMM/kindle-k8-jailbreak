@@ -130,39 +130,210 @@ def get_device():
     with _device_lock:
         if _device:
             return _device
+        if not _pool:
+            _pool.extend(_load_pool())
         dev = load_json(DEVICE_FILE)
         if not (dev and dev.get("deviceId") and dev.get("secretKey")):
             dev = T.new_device()
             save_json(DEVICE_FILE, dev)
+        if not any(e["dev"].get("deviceId") == dev.get("deviceId") for e in _pool):
+            _pool.insert(0, {"dev": dev, "cool": 0, "uses": 0})
+            del _pool[_POOL_SIZE:]
         _device = dev
         return _device
 
 
-# 自动换设备号：正文接口被风控（整包空）时，重新注册一个新设备号，不用连电脑手改。
-# 换号后新身份从满额重新起步，比死等风控解除快得多。两次换号至少间隔一段时间，
-# 避免换号本身触发注册接口限流；同一轮更新最多换一次（由 _reject 里的 pace["rotated"] 控制）。
-_ROTATE_MIN_INTERVAL = float(os.environ.get("TND_ROTATE_INTERVAL", "300"))
+# 自动换设备号（多号池）：限额是按设备号算的——一个号连续约 100~150 次请求后返回
+# 空体，换一个刚注册的号立刻满额可用，旧号冷却几十秒到几分钟后自己恢复。
+# 所以不限次数、不用死等：一被限流就把这个号放回池子（暂停 TND_COOL 秒再轮到它），
+# 立刻换成池子里另一个可用号继续下，下不动了再补注册新号。
+DEVICE_FILE_POOL = os.path.join(DATA_DIR, "devices.json")
+_ROTATE_MIN_INTERVAL = float(os.environ.get("TND_ROTATE_INTERVAL", "0"))
+_POOL_SIZE = max(1, int(os.environ.get("TND_POOL_SIZE", "3")))
+_COOL = float(os.environ.get("TND_COOL", "25"))
 _last_rotate_ts = 0.0
+
+# 内存里的号池：[{dev, cool, uses}]。首轮从 devices.json 恢复（本进程刚换过的号）。
+_pool = []
+
+
+
+def _load_pool():
+    raw = load_json(DEVICE_FILE_POOL) or {}
+    now = time.time()
+    out = []
+    for d in raw.get("devices") or []:
+        if not (d.get("deviceId") and d.get("secretKey")):
+            continue
+        dev = {k: v for k, v in d.items() if k not in ("cool_until", "uses")}
+        out.append({"dev": dev, "cool": float(d.get("cool_until") or 0),
+                    "uses": int(d.get("uses") or 0)})
+    return [e for e in out if e["cool"] <= now + 3600][:_POOL_SIZE]
+
+
+def _save_pool():
+    try:
+        save_json(DEVICE_FILE_POOL, {"ts": time.time(), "devices": [
+            dict(e["dev"], cool_until=round(e["cool"], 1), uses=e["uses"])
+            for e in _pool]})
+    except Exception:
+        pass
+
+
+def pool_size():
+    with _device_lock:
+        return max(1, len(_pool) or 1)
 
 
 def rotate_device():
-    """重新注册一个新设备号并写回 device.json、刷新内存缓存，返回新 deviceId。
+    """换设备号。优先级：池中其它号 > 直接注册新号。
 
-    距上次换号不足 TND_ROTATE_INTERVAL 秒时返回 None（跳过）；注册失败抛异常，
-    由调用方决定是否收工。
+    被限的号放回池子冷却 TND_COOL 秒；返回新 deviceId，换不了返回 None。
+    没有换号最短间隔：被限了就是被限了，下一次请求立刻换号，不等。
     """
     global _device, _last_rotate_ts
     now = time.time()
-    if now - _last_rotate_ts < _ROTATE_MIN_INTERVAL:
-        return None
     old_id = str((get_device() or {}).get("deviceId") or "?")
-    dev = T.new_device()
-    save_json(DEVICE_FILE, dev)
+    with _device_lock:
+        cur = _device
+        for e in _pool:
+            if e["dev"].get("deviceId") == old_id:
+                e["cool"] = now + _COOL      # 被限流的号歇一会儿再轮到
+        pick = next((e for e in _pool
+                     if e["dev"].get("deviceId") != old_id and e["cool"] <= now), None)
+    if pick is not None:
+        with _device_lock:
+            _device = pick["dev"]
+        _last_rotate_ts = now
+        _log("换设备号：%s -> %s（池内，共 %d 个）" % (old_id, pick["dev"].get("deviceId"), len(_pool)))
+        _save_pool()
+        return pick["dev"].get("deviceId")
+    if cur is not None and not any(e["dev"].get("deviceId") == old_id for e in _pool):
+        with _device_lock:
+            _pool.append({"dev": cur, "cool": now + _COOL, "uses": 0})
+    # 池里一个可用的都没有：直接注册新号（约 1 秒），新号立刻满额
+    try:
+        dev = T.new_device()
+    except Exception as exc:
+        _log("注册新设备号失败：%s" % exc)
+        return None
     with _device_lock:
         _device = dev
+        _pool.append({"dev": dev, "cool": 0, "uses": 0})
+        while len(_pool) > _POOL_SIZE:
+            # 淘汰冷却到期最晚（最久没用的）那个
+            _pool.sort(key=lambda e: e["cool"])
+            _pool.pop()
     _last_rotate_ts = now
-    _log("换设备号：%s -> %s" % (old_id, dev.get("deviceId")))
+    _log("注册新设备号：%s -> %s（池内 %d 个）" % (old_id, dev.get("deviceId"), len(_pool)))
+    _save_pool()
     return dev.get("deviceId")
+
+
+# 换到新号也拿不到正文时，弄清楚到底是哪一类问题（状态页里写明）。
+DIAG_CODES = ("limit", "device", "api", "network", "decrypt", "unknown")
+DIAG_TEXT = {
+    "limit": "被限流：自动换设备号继续",
+    "device": "多个设备号都被限：自动注册新号继续",
+    "api": "接口变化：已停手，需更新插件",
+    "network": "网络问题：稍后自动重试",
+    "decrypt": "解密失败：密钥或加密方式变了",
+    "unknown": "其他错误",
+}
+
+
+def _set_diag(book_id, kind, msg):
+    """把这次故障的结论写进状态（详情页/状态页都读它）。"""
+    _save_warm(book_id, diag=kind, diag_msg=msg, diag_ts=time.time())
+
+
+def _bad_key_hit(dev):
+    """这个号以前拿不到过正文吗（是的话不能再把它当成「换个号就行」的证据）。"""
+    with _device_lock:
+        did = str((dev or {}).get("deviceId"))
+        return did in _bad_keys or any(
+            e["dev"].get("deviceId") == did and e.get("badkey") for e in _pool)
+
+
+_bad_keys = set()   # 复核时拿不到正文的新号（不进池，只记着别再当证据用）
+
+
+def _mark_bad_key(dev):
+    """复核失败的新号：不进号池（会再加重全局限流），单独记下它的 deviceId。"""
+    with _device_lock:
+        _bad_keys.add(str(dev.get("deviceId")))
+
+
+def _classify(book_id, item_id, exc, rotated=False):
+    """根据这次请求的异常判定根因，返回 (kind, 一句话说明, 是否还能继续下)。
+
+    规则：
+      Throttled 且已换到池里别的号 -> 设备号额度问题：换号即可，继续下；
+      Throttled 且换不了号（池里都冷却、新号也注册不上）-> 注册一个新号、只试一张：
+          新号能下 = 设备号被限到了上限；新号也空 = 所有号都下不了（按 IP/全局风控）；
+          新号报接口错误 = 接口变化，换号救不了。
+      ApiError(kind=api)      -> 接口变化（换号救不了），记下来并在状态里写明；
+      ApiError(kind=net)      -> 网络问题，歇一会儿再试；
+      DecodeError             -> 解密失败（密钥/加密方式变了）；
+      其他                     -> 其他错误。
+    """
+    now = time.time()
+    if isinstance(exc, T.Throttled):
+        # 换到的号以前拿空过正文？那就不是「换号就好」，走下面的复核
+        if rotated and not _bad_key_hit(get_device()):
+            _set_diag(book_id, "device",
+                      "设备号额度已满，已换号继续（%d 个号在用）" % pool_size())
+            return "device", "设备号额度已满，已换号继续", True
+        try:
+            dev = T.new_device()
+        except Exception as pe:
+            dev = None
+            pr = {"ok": False, "kind": "network", "detail": "注册新号失败：%s" % pe}
+        if dev is not None:
+            # 先只用它试一张：能用才收进号池，用不了就不占号池名额
+            pr = T.probe_device(dev, item_id)
+            if pr["ok"]:
+                with _device_lock:
+                    _device = dev
+                    _pool.append({"dev": dev, "cool": 0, "uses": 0})
+            elif pr["kind"] == "device":
+                _mark_bad_key(dev)       # 记下：以后别把它当成「可用号」的证据（会自锁的写法已改）
+        if pr["ok"]:
+            _set_diag(book_id, "device", "设备号被限到了上限，已注册新号继续")
+            return "device", "设备号被限到了上限，已注册新号继续", True
+        if pr["kind"] == "api":
+            _set_diag(book_id, "api", "正文接口变化（%s）" % pr["detail"])
+            return "api", "正文接口变化（%s）" % pr["detail"], False
+        if pr["kind"] in ("network", "net"):
+            _set_diag(book_id, "network", "网络连不上正文接口")
+            return "network", "网络连不上正文接口", False
+        _set_diag(book_id, "limit", "新号和当前号都拿不到正文（全局限流）")
+        return "limit", "新号和当前号都拿不到正文（全局限流）", False
+    if isinstance(exc, DecodeError):
+        _set_diag(book_id, "decrypt", str(exc))
+        return "decrypt", str(exc), False
+    if isinstance(exc, T.ApiError) and exc.kind == "api":
+        _set_diag(book_id, "api", "正文接口变化（%s）" % exc)
+        return "api", "正文接口变化（%s）" % exc, False
+    if isinstance(exc, (T.ApiError, OSError)):
+        _set_diag(book_id, "network", "网络问题（%s）" % str(exc)[:60])
+        return "network", "网络问题（%s）" % str(exc)[:60], False
+    _set_diag(book_id, "unknown", "其他错误（%s）" % str(exc)[:60])
+    return "unknown", "其他错误（%s）" % str(exc)[:60], False
+
+
+_diag_streak = {"kind": "", "n": 0}      # 连续同类故障次数（达到阈值才停手）
+
+
+def _pool_ok():
+    """记一次成功（只做统计，要不要换号只看有没有被限流）。"""
+    with _device_lock:
+        e = next((e for e in _pool if e["dev"].get("deviceId")
+                  == (_device or {}).get("deviceId")), None)
+        if e is not None:
+            e["uses"] += 1
+            if e.get("badkey"):
+                e["badkey"] = False      # 正常下到正文：密钥没问题，解除标记
 
 
 def _toc_fetch(book_id):
@@ -248,6 +419,24 @@ def read_chapter(book_id, idx):
     return store_chapter(book_id, idx, raw, chapters)
 
 
+class DecodeError(IOError):
+    """正文拿到了但解不开：密钥不对、密文不是合法的 AES 块、解出来不是文本。
+
+    这既不是限额也不是网络，换号重下同一章也没用（同一份密文），要当成
+    「解密出问题」单独报出来。
+    """
+
+
+def _decode_text(raw):
+    key = raw.get("decrypt_key") or raw.get("secretKey") or get_device()["secretKey"]
+    try:
+        return T.clean_content(T.decrypt_content(raw["content"], key))
+    except Exception as exc:
+        raise DecodeError("解密失败：%s（密钥来源=%s）"
+                          % (exc, "接口返回" if raw.get("encryptKey")
+                             else "设备号 secretKey"))
+
+
 def store_chapter(book_id, idx, raw, chapters=None):
     """把一条「已下未解」的章节解出来并落缓存。返回结果字典。
 
@@ -256,7 +445,7 @@ def store_chapter(book_id, idx, raw, chapters=None):
     """
     chapters = chapters if chapters is not None else get_toc(book_id)
     item = chapters[idx]
-    text = T.clean_content(T.decrypt_content(raw["content"], get_device()["secretKey"]))
+    text = _decode_text(raw)
     key = chapter_key(book_id, idx)
     result = {
         "idx": idx, "itemId": item["id"], "title": raw["title"] or item["title"],
@@ -597,30 +786,45 @@ def search_books(keyword, page=0):
     payload = T.request_json(SEARCH_URL, query, dev)
 
     books, seen = [], set()
-    for cell in (payload.get("data") or []):
-        for bd in (cell.get("book_data") or []):
-            bid = str(bd.get("book_id") or "")
-            if not bid.isdigit() or bid in seen:
+
+    def _cells():
+        """搜索结果的两种返回形态都兼容：
+        旧版把书塞在 [{"book_data": [...]}] 里；2026-12 实测已经改成
+        每本一条平铺在 data 里（book_id / book_name / author 直接在条目上）。"""
+        for cell in (payload.get("data") or []):
+            if not isinstance(cell, dict):
                 continue
-            seen.add(bid)
-            names = re.sub(r"\s+", " ", bd.get("book_name") or "").strip()
-            if not names:
-                continue
-            books.append({
-                "id": bid,
-                "name": names,
-                "author": re.sub(r"\s+", " ", bd.get("author") or "").strip(),
-                "total": int(bd.get("serial_count") or 0),
-                "words": int(bd.get("word_number") or 0),
-                "score": str(bd.get("score") or "").strip(),
-                # creation_status（番茄 API 语义，官方逆向文档）："0"=完结、"1"=连载、"4"=断更，
-                # 其余/缺失=未知。之前写成 == "1" 判完结正好反了（完结显示连载、连载显示完结）。
-                # done 存三态字符串：done=完结 / serial=连载 / paused=断更；未知保守当连载。
-                "done": {"0": "done", "4": "paused"}.get(
-                    str(bd.get("creation_status") or ""), "serial"),
-                "category": re.sub(r"\s+", " ", bd.get("category") or "").strip(),
-                "abstract": re.sub(r"\s+", " ", bd.get("abstract") or "").strip()[:150],
-            })
+            inner = cell.get("book_data")
+            if isinstance(inner, list):
+                for bd in inner:
+                    if isinstance(bd, dict):
+                        yield bd
+            elif cell.get("book_id") or cell.get("book_name"):
+                yield cell
+
+    for bd in _cells():
+        bid = str(bd.get("book_id") or "")
+        if not bid.isdigit() or bid in seen:
+            continue
+        seen.add(bid)
+        names = re.sub(r"\s+", " ", bd.get("book_name") or "").strip()
+        if not names:
+            continue
+        books.append({
+            "id": bid,
+            "name": names,
+            "author": re.sub(r"\s+", " ", bd.get("author") or "").strip(),
+            "total": int(bd.get("serial_count") or bd.get("chapter_count") or 0),
+            "words": int(bd.get("word_number") or 0),
+            "score": str(bd.get("score") or "").strip(),
+            # creation_status（番茄 API 语义，官方逆向文档）："0"=完结、"1"=连载、"4"=断更，
+            # 其余/缺失=未知。之前写成 == "1" 判完结正好反了（完结显示连载、连载显示完结）。
+            # done 存三态字符串：done=完结 / serial=连载 / paused=断更；未知保守当连载。
+            "done": {"0": "done", "4": "paused"}.get(
+                str(bd.get("creation_status") or ""), "serial"),
+            "category": re.sub(r"\s+", " ", bd.get("category") or "").strip(),
+            "abstract": re.sub(r"\s+", " ", bd.get("abstract") or "").strip()[:150],
+        })
     more = bool(payload.get("has_more"))
     _log("search %r page=%d -> %d 条 more=%s" % (keyword, page, len(books), more))
 
@@ -701,9 +905,18 @@ def warm_state(book_id):
     return load_json(os.path.join(WARM_DIR, "%s.json" % book_id), {}) or {}
 
 
+# 这几类诊断「粘」在状态上，等下一次下载顺利才清掉：别的写状态调用
+# （进度、打包、排队…）都不会把它们冲掉，状态页始终能看到问题是什么。
+_DIAG_STICKY = ("diag", "diag_msg", "diag_ts")
+_PROGRESS_STATES = ("queued", "checking", "running", "packing", "done")
+
+
 def _save_warm(book_id, **kw):
     with _warm_lock:
         st = load_json(os.path.join(WARM_DIR, "%s.json" % book_id), {}) or {}
+        if kw.get("state") in _PROGRESS_STATES and not any(k in kw for k in _DIAG_STICKY):
+            for k in _DIAG_STICKY:
+                st.pop(k, None)
         st.update(kw)
         st["ts"] = time.time()
         try:
@@ -713,8 +926,19 @@ def _save_warm(book_id, **kw):
         return st
 
 
+_cached_seen = set()   # 已确认落盘的 (book_id, i)，只放命中项，跳过重复的 stat
+_CACHED_SEEN_MAX = 40000
+
+
 def _cached(book_id, i):
-    return os.path.exists(os.path.join(CACHE_DIR, chapter_key(book_id, i) + ".json"))
+    if (book_id, i) in _cached_seen:
+        return True
+    hit = os.path.exists(os.path.join(CACHE_DIR, chapter_key(book_id, i) + ".json"))
+    if hit:
+        if len(_cached_seen) > _CACHED_SEEN_MAX:
+            _cached_seen.clear()
+        _cached_seen.add((book_id, i))
+    return hit
 
 
 def update_book(book_id, workers=None):
@@ -768,10 +992,31 @@ def _update_worker(book_id, workers):
         if not total:
             _save_warm(book_id, state="error", msg="目录为空，检查 Wi-Fi 或书号")
             return
+        # 断点续下前先把已缓存章节的 secretKey 认领到对应的设备号上：换号后旧章节
+        # 只能靠旧号解，重下最好也回到那个号（它多半已经冷却完了）。
+        try:
+            ck_path = os.path.join(DATA_DIR, "chapkeys.json")
+            ck = load_json(ck_path) or {}
+            claimed = 0
+            leg = (get_device() or {}).get("deviceId")   # 原来缓存都是这个号下的
+            with _device_lock:
+                for p in glob.glob(os.path.join(CACHE_DIR, "%s_*.json" % book_id)):
+                    base = os.path.basename(p)
+                    if base.startswith(book_id + "_") and base not in ck:
+                        ck[base] = leg
+                        claimed += 1
+            if claimed:
+                # 只缺这本的章：把可能是旧进程写的号认领一遍即可，不必每本都扫
+                save_json(ck_path, ck)
+                _log("认领旧缓存密钥归属 %d 章（%s）" % (claimed, book_id))
+        except Exception:
+            pass
         todo = [i for i in range(total) if not _cached(book_id, i)]
         have = total - len(todo)
         # 一次请求能带几章：服务端 batch_full 上限 30。手机的「缓存全本」就是
         # 这么下的——30 章一个包，0.2~0.6 秒回来，桶满时整包给，桶快空时只给一两章。
+        # 2026-12 起 batch_full 已下线（见 tndlib.fetch_batch_raw），这时自动降级为
+        # 单章模式：一章一个请求，照样由 _slot() 匀速发牌。
         BATCH = max(1, min(int(os.environ.get("TND_BATCH", str(T.BATCH_MAX))),
                            T.BATCH_MAX))
         UNIT = "章" if BATCH == 1 else "包"
@@ -787,16 +1032,21 @@ def _update_worker(book_id, workers):
         # 匀速起步、顺利则慢慢加速、一被拒立刻减速一半并暂停，让自己停到服务端能持续
         # 供应的那个速度上一直下，绝不灌满惹毛它。
         st = warm_state(book_id)
+        # 批量接口下线后，每包 30 章变成每包 1 章：按「请求/秒」算的速率上限要跟着
+        # 放开（实测单章接口持续约 6 次/秒稳，超了回空体），「章/秒」的显示口径不变。
+        _fc = 1.0 if T.batch_available() else float(BATCH)
+        SINGLE = not T.batch_available()
         # 速率单位跟着变：一章一请求时是「章/秒」，批量时是「包/秒」。
         RATE_MIN = float(os.environ.get("TND_RATE_MIN", "1.0"))
-        RATE_MAX = float(os.environ.get("TND_RATE_MAX", "6" if BATCH > 1 else "12"))
-        rate0 = float(os.environ.get("TND_RATE", "0")) or float(
-            st.get("rate_hint") or (2.0 if BATCH > 1 else 3.0))
-        # 连续 ROTATE_AT 轮颗粒无收就尝试自动换设备号（很可能是设备号被风控）
-        ROTATE_AT = int(os.environ.get("TND_ROTATE_AT", "2"))
+        # 批量模式沿用原来的 6 包/秒；单章模式上限 6 章/秒（0.2~0.25 秒一次实测
+        # 连续 150 章都稳，0.12 秒就回空）。
+        RATE_MAX = float(os.environ.get("TND_RATE_MAX", "6"))
+        rate0 = max(RATE_MIN, min(float(os.environ.get("TND_RATE", "0")) or float(
+            st.get("rate_hint") or 2.0) * (_fc if SINGLE else 1.0), RATE_MAX))
         pace = {"next": 0.0, "rate": max(RATE_MIN, min(rate0, RATE_MAX)),
                 "ok_run": 0, "pause": 0.0, "pauses": 0,
-                "mark": 0, "dead": 0, "rotated": 0}
+                "mark": 0, "dead": 0, "rotated": 0,
+                "ok_since_diag": 0}          # 上次诊断之后又顺顺利利下了多少章
         reqs = [0]
 
         def _slot():
@@ -811,83 +1061,93 @@ def _update_worker(book_id, workers):
                     pace["next"] = t + 1.0 / pace["rate"]
                     wait = t - now
             if wait > 0:
-                time.sleep(min(wait, 5.0))
+                time.sleep(min(wait, 60.0))
             return not stop_ev.is_set()
 
         def _ok():
             with lock:
                 pace["ok_run"] += 1
+                pace["ok_since_diag"] += 1
+                if pace["ok_since_diag"] >= 20 and warm_state(book_id).get("diag"):
+                    # 顺利下了 20 章：之前的故障已经过去，清掉诊断
+                    _save_warm(book_id, state="running", diag="", diag_msg="")
+                    _diag_streak.update({"kind": "", "n": 0})
+                    _log("连续顺利，清除故障诊断（%s）" % book_id)
                 # 连续顺利约 6 秒就试探性加速 15%
                 if pace["ok_run"] >= max(6, int(pace["rate"] * 6)):
                     pace["rate"] = min(pace["rate"] * 1.15, RATE_MAX)
                     pace["ok_run"] = 0
                     pace["pauses"] = 0
 
-        def _reject(exc):
-            """被拒：立刻减速一半 + 暂停，绝不连撞。
+        def _reject(exc, item_id=None):
+            """掉了正文：先弄清是哪一类问题，再决定怎么处理（结论也写进状态页）。
 
-            上一轮有进展说明只是速度太快（正常限流），歇一下按新速度继续；
-            上一轮颗粒无收说明是硬封禁，指数退避；连续几轮无进展则先自动换
-            设备号（新身份满额起步），换不了或已换过才收工。
+            限流       -> 立刻换设备号接着下（不等）；被限的号放回池子里冷却；
+            设备号     -> 换号后能下：就是设备号额度问题，继续；
+            接口变化   -> 换号救不了，不瞎撞：停下并在状态里写「需更新插件」，不再自动重试；
+            网络问题   -> 歇几秒，回到当前号接着试；
+            解密失败   -> 不动网络，记到状态里（密钥/加密方式变了）；
+            其他       -> 原样记录，歇一会儿再试。
             """
-            rotate = False
             with lock:
-                pace["rate"] = max(RATE_MIN, pace["rate"] * 0.5)
                 pace["ok_run"] = 0
                 n = okc[0]
-                base = float(os.environ.get("TND_PAUSE_BASE", "60"))
-                if n > pace["mark"]:
-                    pace["dead"] = 0                 # 有进展 -> 只是节奏问题
-                    pace["mark"] = n
-                    pause = base
-                else:
-                    pace["dead"] += 1                # 没进展 -> 硬封禁，退更远
-                    pause = min(base * (2 ** pace["dead"]), 900.0)
-                    if (pace["dead"] >= ROTATE_AT and pace["rotated"] == 0
-                            and os.environ.get("TND_AUTO_ROTATE", "1") != "0"):
-                        rotate = True                # 设备号很可能被风控，试换号
-                pace["pauses"] += 1
-                pace["pause"] = time.time() + pause
-                rate = pace["rate"]
-                over = pace["dead"] > 4
-            # 换号要联网注册（约 1 秒），放锁外做，别占着锁
+                pace["pause"] = 0.0          # 默认不等待
+            # 被限流：先换号。池里有别的号就切过去；换不了（全在冷却/注册失败）时
+            # _classify 会注册一个新号复核对不对，再下结论。
             new_id = None
-            if rotate:
+            if isinstance(exc, T.Throttled):
                 try:
                     new_id = rotate_device()
                 except Exception as re:
                     _log("换设备号失败：%s" % re)
-                with lock:
-                    pace["rotated"] += 1             # 本轮只换一次，失败也算
-                    if new_id:
-                        # 新身份满额起步：清空限速/退避，别急着收工
-                        pace["rate"] = max(RATE_MIN, min(rate0, RATE_MAX))
-                        pace["dead"] = 0
-                        pace["pauses"] = 0
-                        pace["mark"] = n
-                        pace["pause"] = 0.0
-                        over = False
-                        rate = pace["rate"]
-            if new_id:
-                _save_warm(book_id, state="running", rate_hint=rate, pause=0,
-                           done=n, msg="已自动换新设备号，继续下载")
-                _log("已自动换新设备号 %s，满额重新起步" % new_id)
+            kind, detail, _ = _classify(book_id, item_id, exc, rotated=bool(new_id))
+            with lock:
+                rate = pace["rate"]
+                if kind in ("api", "decrypt", "unknown"):
+                    _diag_streak["n"] = _diag_streak["n"] + 1 if _diag_streak["kind"] == kind else 1
+                    _diag_streak["kind"] = kind
+                    pace["pause"] = time.time() + 30.0   # 先停下，别对着坏接口狂发
+                    over = _diag_streak["n"] >= 3
+                elif kind == "network":
+                    pace["dead"] += 1
+                    pace["pause"] = time.time() + min(3.0 * (2 ** (pace["dead"] - 1)), 60.0)
+                    over = pace["dead"] > 6
+                else:                                    # limit / device：继续下，只是歇一下
+                    _diag_streak.update({"kind": "", "n": 0})
+                    pace["dead"] = 0
+                    pace["pause"] = time.time() + 2.0
+                    over = False
+            if kind in ("api", "decrypt", "unknown"):
+                _save_warm(book_id, state="error", diag=kind,
+                           msg=DIAG_TEXT[kind] + "：" + detail)
+                _log("故障判定[%s] %s" % (kind, detail))
+                if over or kind in ("api", "decrypt"):
+                    # 接口变化/解密失败：换号、重试都救不了，直接停手，等更新插件
+                    stop_ev.set()
+                    _save_warm(book_id, state="error", diag=kind,
+                               block_until=time.time() + 3600,
+                               msg=DIAG_TEXT[kind] + "，已停手，不会自动重试")
+                    _log("判定为 %s，本轮收工，不再自动重试" % kind)
+            elif kind == "network":
+                _save_warm(book_id, state="cooling", diag=kind, rate_hint=rate, done=n,
+                           msg="网络问题，%s 秒后自动重试" % int(pace["pause"] - time.time()))
+                _log("故障判定[network] %s" % detail)
+                if over:
+                    stop_ev.set()
+                    _save_warm(book_id, state="limited", diag=kind, done=n,
+                               block_until=time.time() + 600,
+                               msg="网络一直连不上，先停一会儿；稍后会自动接着下")
             else:
-                _save_warm(book_id, state="cooling", rate_hint=rate, pause=pause,
-                           done=n, msg="被限流，降到 %.1f %s/秒，停 %.0f 秒再试"
-                                       % (rate, UNIT, pause))
-            _log("被拒 %s：降到 %.2f %s/秒，暂停 %.0fs（已就绪 %d/%d）"
-                 % (exc, rate, UNIT, pause, n, total))
-            if over:
-                stop_ev.set()
-                _save_warm(book_id, state="limited", done=n,
-                           block_until=time.time() + 600,
-                           msg="服务端连着拒绝，先停一会儿；稍后会自动接着下")
-                _log("连续 %d 轮颗粒无收，本轮收工" % pace["dead"])
+                _save_warm(book_id, state="running", diag=kind, rate_hint=rate, pause=0,
+                           done=n, msg=detail)
+                _log("故障判定[%s] %s（已就绪 %d/%d）" % (kind, detail, n, total))
 
         from queue import Queue
         # 队列不要太大：解码跟不上时让下载线程自然阻塞，别把密文堆满内存
-        _queue = Queue(maxsize=max(12, min(240, workers * max(3, BATCH * 2))))
+        # 队列按「一次只看得到下载线程塞进去的这一条」来算：下载是串行的，
+        # 解码也只跟在这一个下载线程后面跑，不会有另一路请求并发进来。
+        _queue = Queue(maxsize=8)
 
         def decoder():
             """解码线程：解密 -> 清洗 -> 落盘 -> 备好 xhtml。"""
@@ -903,8 +1163,17 @@ def _update_worker(book_id, workers):
                     with _body_cache_lock:
                         if len(_body_cache) < 6000:
                             _body_cache[(book_id, i)] = body
+                except DecodeError as exc:
+                    # 正文拿到了但解不开：不是网络也不是限额，写进状态让人能看见
+                    _log("decode fail %s #%d %s" % (book_id, i + 1, exc))
+                    _set_diag(book_id, "decrypt",
+                              "解密失败（第 %d 章）：密钥或加密方式变了" % (i + 1))
+                    with lock:
+                        pace["pause"] = max(pace["pause"], time.time() + 3.0)
+                    continue
                 except Exception as exc:
                     _log("decode fail %s #%d %s" % (book_id, i + 1, exc))
+                    _set_diag(book_id, "unknown", "其他错误（第 %d 章）" % (i + 1))
                     continue
                 with lock:
                     okc[0] += 1
@@ -933,8 +1202,13 @@ def _update_worker(book_id, workers):
                 try:
                     raws = T.fetch_batch_raw([chapters[i]["id"] for i in left],
                                              get_device())
+                except T.BatchGone:
+                    # 批量接口已下线：返回 -1，调用方把之前所有没下到的章都
+                    # 改走单章路径，不丢章。
+                    _log("batch 不可用，改走单章接口")
+                    return -1
                 except T.Throttled as exc:
-                    # 整包空 = 桶真的空了，减速 + 歇一会儿，这一包稍后再补
+                    # 整包空 = 这个号的额度满了：换号（可能只歇 1~2 秒）后同包重发
                     _reject(exc)
                     continue
                 except Exception as exc:
@@ -951,6 +1225,7 @@ def _update_worker(book_id, workers):
                 for i in left[:]:
                     raw = raws.get(str(chapters[i]["id"]))
                     if raw:
+                        raw["decrypt_key"] = raw.get("secretKey") or get_device()["secretKey"]
                         _queue.put((i, raw))
                         left.remove(i)
                 if left:
@@ -959,25 +1234,58 @@ def _update_worker(book_id, workers):
             return 1
 
         def one(i):
-            """单章模式（TND_BATCH=1 时的退路）。"""
-            return one_group([i])
+            """单章模式（TND_BATCH=1 或批量接口下线时的主路）：
+            一次请求一章，由 _slot() 匀速发牌，解码线程把 CPU 活接走。"""
+            dev = get_device()
+            try:
+                raw = T.fetch_raw(chapters[i]["id"], dev)
+            except Exception as exc:
+                # 分类 + 处理都在 _reject 里：限流当场换号续下，其余按类型歇/停/写状态
+                _reject(exc, (book_id, i))
+                return 0
+            _pool_ok()
+            if i % 20 == 0:
+                _save_warm(book_id, state="running")
+            _ok()
+            raw["decrypt_key"] = raw.get("encryptKey") or raw.get("secretKey")
+            _queue.put((i, raw))
+            return 1
 
         if todo:
             dec = threading.Thread(target=decoder, daemon=True)
             dec.start()
-            # 与官方「缓存全本」一致：一次只发一包（最多 30 章），下完这包再下下一包，
-            # 严格串行、不并发。多包并发是最容易被风控识别的特征——官方是单包顺序在飞。
-            if BATCH > 1:
+            # ---- 下载主循环：批量接口在线时「串行单包」，下线后「串行单章」----
+            # 单章模式下 _slot() 按「请求/秒」发牌；批量模式下按「包/秒」。
+            state = {"mode": "batch" if (BATCH > 1 and T.batch_available()) else "single",
+                     "gi": 0}          # 批量包的游标；切单章后不再使用
+            inflight = {}              # 已交给解码队列、还没落盘的章（下轮不重复要）
+            while not stop_ev.is_set():
+                if state["mode"] == "single":
+                    hit = 0
+                    for i in todo:
+                        if stop_ev.is_set() or not _slot():
+                            break
+                        # 已落盘 / 正在解码的章不再请求
+                        if _cached(book_id, i) or inflight.get(i):
+                            continue
+                        if one(i):
+                            inflight[i] = True
+                            hit += 1
+                    if hit == 0:
+                        # 一整轮颗粒无收（限额/网络错误）：收工，交给外层走
+                        # 「pending -> 自动续下」，不在这里死转
+                        break
+                    continue
                 groups = [todo[i:i + BATCH] for i in range(0, len(todo), BATCH)]
-                for g in groups:
-                    if stop_ev.is_set():
-                        break
-                    one_group(g)
-            else:
-                for i in todo:
-                    if stop_ev.is_set():
-                        break
-                    one(i)
+                if state["gi"] >= len(groups):
+                    break
+                rc = one_group(groups[state["gi"]])
+                state["gi"] += 1
+                if rc == -1:
+                    state["mode"] = "single"
+                    # 切到单章：速率单位从「包/秒」变成「请求/秒」，换算一下
+                    with lock:
+                        pace["rate"] = min(pace["rate"] * BATCH, RATE_MAX)
             _queue.put(None)
             # 最多等解码线程 180s；超时说明解码极慢（FAT32 写盘），正文其实已逐章落盘，
             # build_snapshot 会从磁盘缓存兜底，不丢数据，这里只记一条告警。
@@ -995,6 +1303,13 @@ def _update_worker(book_id, workers):
         if okc[0] < total:
             # 还没齐：已下的先装成书，剩下的等一会儿自动接着下，不用人守着
             st2 = warm_state(book_id)
+            kind = st2.get("diag") or ""
+            if kind in ("api", "decrypt"):
+                # 接口变化 / 解密失败：再自动续下也只会撞同一面墙，写明并等插件更新
+                _save_warm(book_id, state="error", done=okc[0], diag=kind,
+                           msg="%s：已停手，不会自动重试" % DIAG_TEXT[kind])
+                _log("update blocked %s kind=%s" % (book_id, kind))
+                return
             left = total - okc[0]
             wait = max(20.0, float(st2.get("block_until") or 0) - time.time(),
                        float(pace.get("pause") or 0) - time.time())
@@ -1369,12 +1684,13 @@ def opds_book(base, book_id):
         ws = warm_state(book_id)
         snap = int(ws.get("snap_mobi") or 0)
         # 「查看状态」始终在最上，点进 /warm 看下载进度、是否下载完成
+        note = _status_note(ws)
         entries.append(
-            '<entry><title>查看状态</title><id>urn:tnd:warm:%s</id><updated>%s</updated>'
+            '<entry><title>查看状态%s</title><id>urn:tnd:warm:%s</id><updated>%s</updated>'
             '<content type="text">查看本书下载进度、是否下载完成</content>'
             '<link rel="subsection" href="%s/warm?book=%s" '
             'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
-            % (book_id, now, base, book_id))
+            % (note, book_id, now, base, book_id))
         # 下载/更新：固定文案，点一下直接触发下载并回书架，不再显示「更新中/下载中」
         head = "更新" if snap else "下载"
         entries.append(
@@ -1393,6 +1709,24 @@ def opds_book(base, book_id):
     return _atom(m["name"], "%s/opds/book?book=%s" % (base, book_id),
                  entries, "共 %d 章" % total,
                  base + "/opds/search?q={searchTerms}")
+
+
+def _status_note(ws):
+    """详情页显示在「查看状态」后面的一小句：只写需要人知道的那几种。"""
+    state = ws.get("state") or "idle"
+    dk = ws.get("diag") or ""
+    if state in ("running", "done", "queued", "checking", "packing", "idle"):
+        return ""
+    if dk in ("api", "decrypt"):
+        return {"api": "（接口变化，需更新插件）",
+                "decrypt": "（解密失败）"}[dk]
+    if state == "error" or dk == "unknown":
+        return "（出错，看状态）"
+    if dk in ("limit", "device"):
+        return "（限流，自动换号）"
+    if dk == "network":
+        return "（网络问题，自动重试）"
+    return ""
 
 
 def opds_warm(base, book_id):
@@ -1439,10 +1773,19 @@ def opds_warm(base, book_id):
         lines.append("可以退回继续看书，不影响后台")
     elif state == "cooling":
         lines.append("%d%%（%d/%d 章）" % (pct, done, total))
-        lines.append("服务端限流，会自动继续%s" % eta)
+        lines.append("暂停中，会自动继续%s" % eta)
     else:  # limited / idle / 未知
         lines.append("%d%%（%d/%d 章）" % (pct, done, total))
-        lines.append(st.get("msg") or "服务端额度用完，稍后自动接着下")
+        lines.append(st.get("msg") or "稍后自动接着下")
+    # 故障诊断：设备号、接口变化、解密、网络还是其他，单独一条写清楚
+    dk = st.get("diag") or ""
+    if dk:
+        lines.append("问题：[%s] %s" % (
+            {"limit": "限流", "device": "设备号", "api": "接口变化",
+             "network": "网络", "decrypt": "解密", "unknown": "其他"}.get(dk, dk),
+            DIAG_TEXT.get(dk, "")))
+        if st.get("diag_msg"):
+            lines.append(str(st["diag_msg"])[:120])
     if snap:
         lines.append("书库里「%s（连载）」当前 %d 章" % (title or "本书", snap))
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())

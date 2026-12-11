@@ -26,7 +26,13 @@ AID = 1967
 LICENSE_ID = 1611921764
 PKG_NAME = "com.dragon.read"
 SDK_VERSION = "v04.04.05-ov-android"
-FULL_URL = "https://reading.snssdk.com/reading/reader/full/v/"
+# 正文接口（单章）。2026-12 起旧版 api5-normal-sinfonlineb 上挂的正文都只剩
+# batch_full（已下线，见下面 fetch_batch_raw 的说明），这里改走 c 接入点的同路径，
+# 实测返回结构完全一致；a 接入点也可用，留作备用。
+FULL_URL = os.environ.get("TND_FULL_URL") or \
+    "https://api5-normal-sinfonlinec.fqnovel.com/reading/reader/full/v"
+FULL_URL_FALLBACK = "https://api5-normal-sinfonlinea.fqnovel.com/reading/reader/full/v"
+# 批量正文接口：上游已下线（详见 fetch_batch_raw），保留常量只为兼容旧配置。
 BATCH_URL = "https://api5-normal-sinfonlineb.fqnovel.com/reading/reader/batch_full/v"
 REGISTER_KEY_URL = "https://reading.snssdk.com/reading/crypt/registerkey"
 DEVICE_REGISTER_URL = "https://log.snssdk.com/service/2/device_register/"
@@ -797,7 +803,10 @@ def device_register(info=None):
                  "accept-encoding": "gzip", "user-agent": info["userAgent"]})
     if code != 200:
         raise IOError("设备注册 HTTP %s" % code)
-    payload = json.loads(resp.decode("utf-8"))
+    if not resp.strip():
+        # 实测连注册也会偶发 200 空体，按普通网络错误处理让调用方重试
+        raise ApiError("设备注册返回空响应")
+    payload = json.loads(resp.decode("utf-8", "replace"))
     device_id = str(payload.get("device_id_str") or payload.get("device_id") or "")
     install_id = str(payload.get("install_id_str") or payload.get("install_id") or "")
     if not device_id or not install_id:
@@ -820,20 +829,33 @@ def register_key(device_id, install_id):
     code, resp = http_request(REGISTER_KEY_URL + "?" + param_string, data=compressed, headers=headers)
     if code != 200:
         raise IOError("registerkey HTTP %s" % code)
-    payload = json.loads(resp.decode("utf-8"))
+    if not resp.strip():
+        raise ApiError("registerkey 返回空响应")
+    payload = json.loads(resp.decode("utf-8", "replace"))
     key = str((payload.get("data") or {}).get("key") or "")
     if not key:
         raise IOError("registerkey 响应缺少 key: %s" % str(payload)[:200])
     return b2h(decrypt_register_key(key)).upper()
 
 
-def new_device():
-    info = new_device_info()
-    device_id, install_id = device_register(info)
-    secret = register_key(device_id, install_id)
-    return {"deviceId": device_id, "installId": install_id, "secretKey": secret,
-            "deviceType": info["deviceType"], "cdid": info["cdid"],
-            "openudid": info["openudid"]}
+def new_device(retries=2):
+    """注册一台新「设备」：所有接入点都认这台设备的 device_id + secretKey。"""
+    last = None
+    for attempt in range(retries + 1):
+        try:
+            info = new_device_info()
+            device_id, install_id = device_register(info)
+            if install_id == "False" or device_id == "False":
+                # 上游限流时字段会直接变成字符串 "False"，别把坏凭据写进 device.json
+                raise ApiError("设备注册被拒（id=False）")
+            secret = register_key(device_id, install_id)
+            return {"deviceId": device_id, "installId": install_id, "secretKey": secret,
+                    "deviceType": info["deviceType"], "cdid": info["cdid"],
+                    "openudid": info["openudid"]}
+        except (ApiError, ValueError) as exc:
+            last = exc
+            time.sleep(1.0 * (attempt + 1))
+    raise last
 
 
 # ============================ 正文 ============================
@@ -866,36 +888,153 @@ def decrypt_content(encrypted_b64, secret_key_hex):
 class Throttled(IOError):
     """服务端限额/风控：HTTP 200 但返回空体，或返回里没有正文。
 
-    和普通网络错误分开，因为处理方式完全不同：这种要立刻全体停手，
-    反复重试只会把惩罚拉得更长（实测连撞 300 次后静默 90 秒只放出 1 章）。
+    和普通网络错误分开，因为处理方式完全不同：这种是设备号本身的额度用完了，
+    换号立刻就好；在这个号上反复重试只会把惩罚拉得更长
+    （实测连撞 300 次后静默 90 秒只放出 1 章）。
     """
+
+
+class ApiError(IOError):
+    """可重试的接口错误，用 kind 区分根因：
+
+      kind="net"  连接失败/超时/返回非 JSON：网络问题，换接入点或歇一会儿；
+      kind="api"  非 200、业务错误码、返回里没有 data：接口变化。换号没用，
+                  插件会在状态里提示、并停下来重试几次，不再瞎撞。
+    """
+
+    def __init__(self, msg, kind="net"):
+        IOError.__init__(self, msg)
+        self.kind = kind
 
 
 def request_json(url, query, device):
     headers = {"User-Agent": UA, "Accept": "application/json"}
     headers.update(sign_headers(query_string=query, device_id=device["deviceId"],
                                 install_id=device["installId"]))
-    code, resp = http_request(url + "?" + query, headers=headers)
+    try:
+        code, resp = http_request(url + "?" + query, headers=headers)
+    except Exception as exc:
+        # 连接失败/超时：不是限额，也不是接口变化，是网络
+        raise ApiError("网络连接失败：%s: %s" % (type(exc).__name__, str(exc)[:60]))
     if code != 200:
-        raise IOError("正文接口 HTTP %s" % code)
+        raise ApiError("正文接口 HTTP %s" % code, kind="api")
     text = resp.decode("utf-8", "replace")
     if not text.strip():
-        raise Throttled("正文接口返回空响应（额度用完或被风控）")
-    return json.loads(text)
+        raise Throttled("服务器返回空响应（设备号限量或被风控）")
+    try:
+        return json.loads(text)
+    except ValueError:
+        raise ApiError("正文接口返回非 JSON：%r" % text[:80])
 
 
-def fetch_raw(item_id, device):
-    """只发请求、拿密文，不做解密——把 CPU 留给解码线程。"""
-    query = "&".join(base_query(device) + ["item_id=%s" % item_id])
-    payload = request_json(FULL_URL, query, device)
-    data = payload.get("data") or {}
+# 单章请求的接入点轮换：上一次失败（网络错误/接入点故障）就先换一个再试。
+# base_query 的每个参数都进签名，所以换接入点时必须重新签名——fetch_raw 里整个
+# 重新走一遍 request_json。
+_ep_lock = threading.Lock()
+_ep_state = {"idx": 0}
+
+
+def _endpoint_for(attempt):
+    eps = [FULL_URL, FULL_URL_FALLBACK]
+    with _ep_lock:
+        if attempt == 0:
+            idx = _ep_state["idx"]
+        else:
+            idx = (_ep_state["idx"] + attempt) % len(eps)
+    return eps[idx]
+
+
+def _mark_endpoint(url):
+    """第一次尝试成功用的是默认接入点时，把轮换指针钉在它上面。"""
+    with _ep_lock:
+        try:
+            _ep_state["idx"] = [FULL_URL, FULL_URL_FALLBACK].index(url)
+        except ValueError:
+            pass
+
+
+def probe_device(device, item_id):
+    """用一个（通常刚注册、没用过的）设备号复核一次：能拿到正文就说明设备号可用。
+
+    返回字典：
+      ok      True=这个号能下正文；False=这个号也被限或出错
+      kind    ok / device / api / network
+      detail  给人看的一句话
+    """
+    try:
+        fetch_raw(item_id, device, retries=1)
+        return {"ok": True, "kind": "ok", "detail": "新设备号可用"}
+    except Throttled as exc:
+        return {"ok": False, "kind": "device", "detail": str(exc)}
+    except ApiError as exc:
+        return {"ok": False, "kind": exc.kind, "detail": str(exc)}
+
+
+def fetch_raw(item_id, device, retries=2):
+    """只发请求、拿密文，不做解密——把 CPU 留给解码线程。
+
+    失败的三种情况分开抛，调用方据此分别处理：
+      Throttled            200 空体 / code=-1 / content="Invalid" => 设备号额度用完
+      ApiError(kind=api)   非 200、业务错误码（如 110）、返回里没有 data => 接口变化
+      ApiError(kind=net)   连接失败、超时、返回非 JSON                 => 网络
+    只有网络/接入点问题会在这里换接入点重试；限额绝不在这里重试（只会延长惩罚），
+    接口变化也不换号重试（换号救不了）。
+    """
+    body = None
+    last = None
+    for attempt in range(retries + 1):
+        url = _endpoint_for(attempt)
+        query = "&".join(base_query(device) + ["item_id=%s" % item_id])
+        try:
+            payload = request_json(url, query, device)
+        except Throttled:
+            raise
+        except Exception as exc:
+            last = exc
+            # 接入点切换指针：这次失败的那个先别再用
+            with _ep_lock:
+                eps = [FULL_URL, FULL_URL_FALLBACK]
+                if url in eps and eps[0] != eps[1]:
+                    _ep_state["idx"] = (eps.index(url) + 1) % len(eps)
+            time.sleep(0.3 * (attempt + 1))
+            continue
+        if not isinstance(payload, dict):
+            last = ApiError("正文接口返回的不是 JSON 对象", kind="api")
+            time.sleep(0.3 * (attempt + 1))
+            continue
+        # code=-1「请求过于频繁」按「设备号限量」处理。
+        if str(payload.get("code")) == "-1":
+            raise Throttled("请求过于频繁：%s" % str(payload.get("message"))[:60])
+        if payload.get("code") not in (0, None):
+            # 业务错误码（110 接口关闭 / 404 路径变了 / 参数被拒 …）是接口变化：
+            # 换接入点试一下（可能只是这个域的事），换号没用，所以不当限额。
+            last = ApiError("正文接口业务错误 code=%s %s"
+                            % (payload.get("code"), str(payload.get("message"))[:60]),
+                            kind="api")
+            time.sleep(0.3 * (attempt + 1))
+            continue
+        body = payload
+        _mark_endpoint(url)
+        break
+    if body is None:
+        if isinstance(last, ApiError):
+            raise last
+        raise ApiError("正文接口不可用：%s: %s" % (type(last).__name__, last))
+    data = body.get("data")
+    if not isinstance(data, dict) or not data:
+        # code=0 却没有 data：接口结构变了（既不像限额的空体，也不像解密问题）
+        raise ApiError("接口返回 code=0 但没有 data（接口结构可能变了）", kind="api")
     content = str(data.get("content") or "")
     # 风控时服务端会返回 content="Invalid"（非空但非密文），必须识别成风控，
     # 否则会被当成合法密文送进 AES 解密，报 "Incorrect padding" 刷屏。
     if not content or content == "Invalid":
-        raise Throttled("响应里没有正文（额度用完或被风控）")
+        raise Throttled("响应里没有正文（设备号额度用完或被风控）")
     novel = data.get("novel_data") or {}
+    # 多设备号池：请求用的 device 可能已经切到别的号，而返回里的密钥字段
+    # （ttEncryptKey / key）才是解这一章真正要用的，带回给调用方。
     return {
+        "secretKey": str(data.get("key") or device.get("secretKey") or ""),
+        "encryptKey": str(data.get("ttEncryptKey") or ""),
         "title": str(data.get("title") or ""),
         "content": content,
         "nextItemId": str(novel.get("next_item_id") or ""),
@@ -905,22 +1044,71 @@ def fetch_raw(item_id, device):
     }
 
 
-BATCH_MAX = 30          # 实测 batch_full 一次最多 30 章带正文，再多也只给 30
+BATCH_MAX = 30          # batch_full 一次最多 30 章带正文（接口已下线，仅作上限参考）
+
+# 批量接口是否还活着。2026-12 实测：所有接入点上的 batch_full 都固定返回
+# {"code":110,"data":{},"message":"ERROR"}，甚至换成正确路径发同样请求也是这个码，
+# 说明上游把带正文批量下发整个关掉了（用官方「缓存全本」也一样）。撞上这个码
+# 说明不是限流，再退避、再换设备号都没用，只会白等，所以直接判定为下线，
+# 本次进程内不再尝试，调用方改走单章接口。
+_batch_state = {"dead": os.environ.get("TND_BATCH", "1") == "0"}
+
+
+class BatchGone(IOError):
+    """批量接口已下线（或配置成单章模式），调用方应改走 fetch_raw。"""
+
+
+def batch_available():
+    return not _batch_state["dead"]
+
+
+def kill_batch(reason=""):
+    if not _batch_state["dead"]:
+        _batch_state["dead"] = True
+        sys.stderr.write("batch_full 不可用（%s），改用单章接口\n" % reason)
+
 
 def fetch_batch_raw(item_ids, device):
     """一次拿多章密文（手机端「缓存全本」走的就是这条路）。
 
     返回 {item_id: raw}，只包含真拿到正文的章；桶快空时同批里有些章会是空的，
     调用方把缺的挑出来下一批再要就行。req_type=1 是必须的，缺了会 101009。
+    接口已下线时抛 BatchGone。
     """
     ids = [str(x) for x in item_ids if x][:BATCH_MAX]
     if not ids:
         return {}
     if len(ids) == 1:
         return {ids[0]: fetch_raw(ids[0], device)}
+    if _batch_state["dead"]:
+        raise BatchGone("批量接口已关闭")
+    # base_query 作为签名输入，批量接口必须沿用原来那套参数（device_type=Honor10、
+    # version_code=66.9）；新增的接入点上的单章接口验证过也认这套参数。
     query = "&".join(base_query(device) + ["item_ids=%s" % ",".join(ids),
                                            "req_type=1"])
-    payload = request_json(BATCH_URL, query, device)
+    headers = {"User-Agent": UA, "Accept": "application/json"}
+    headers.update(sign_headers(query_string=query, device_id=device["deviceId"],
+                                install_id=device["installId"]))
+    code, resp = http_request(BATCH_URL + "?" + query, headers=headers)
+    text = resp.decode("utf-8", "replace").strip()
+    if code != 200 or not text:
+        # 非 200：接入点暂时故障，交给调用方按网络错误重试；空体：限额
+        if code != 200:
+            raise ApiError("批量接口 HTTP %s" % code)
+        raise Throttled("批量接口返回空响应（额度用完或被风控）")
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        kill_batch("返回非 JSON: %r" % text[:60])
+        raise BatchGone("批量接口返回非 JSON")
+    pcode = payload.get("code")
+    if pcode in (110, 404) or (payload.get("message") or "").upper() in ("ERROR", "NOT_FOUND"):
+        kill_batch("code=%s %s" % (pcode, payload.get("message")))
+        raise BatchGone("批量接口返回 %s" % pcode)
+    if pcode == -1:
+        raise Throttled("批量接口请求过于频繁")
+    if pcode not in (0, None):
+        raise ApiError("批量接口业务错误 code=%s" % pcode)
     data = payload.get("data") or {}
     out = {}
     for iid, node in data.items():
@@ -931,6 +1119,8 @@ def fetch_batch_raw(item_ids, device):
             continue
         novel = node.get("novel_data") or {}
         out[str(iid)] = {
+            "secretKey": str(node.get("key") or device.get("secretKey") or ""),
+            "encryptKey": str(node.get("ttEncryptKey") or ""),
             "title": str(node.get("title") or ""),
             "content": content,
             "nextItemId": str(novel.get("next_item_id") or ""),
@@ -944,7 +1134,8 @@ def fetch_batch_raw(item_ids, device):
 def fetch_chapter(item_id, device):
     """一步到位版（保留给单章阅读、测试脚本用）。"""
     raw = fetch_raw(item_id, device)
-    raw["content"] = decrypt_content(raw["content"], device["secretKey"])
+    raw["content"] = decrypt_content(
+        raw["content"], raw.get("encryptKey") or raw.get("secretKey") or device["secretKey"])
     return raw
 
 
