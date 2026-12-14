@@ -124,23 +124,57 @@ def _log(msg):
         pass
 
 
+def _register_batch(n):
+    """注册 n 个全新设备号，返回 [{"dev":…, "cool":0, "uses":0}]。
+
+    每注册一个新号都单独 try（一个失败不影响其它），凑不满 n 个也返回已有的。
+    """
+    out = []
+    for _ in range(n):
+        try:
+            dev = T.new_device()
+        except Exception as exc:
+            _log("注册新设备号失败：%s" % exc)
+            continue
+        out.append({"dev": dev, "cool": 0, "uses": 0})
+    return out
+
+
+def _fresh_batch():
+    """作废整池旧号、注册一批全新 3 个号填满池子，返回新号列表。
+
+    用户怀疑旧设备号已被上游永久拉黑，所以每次「启动 / 3 个全被限」都换一整批
+    全新号，绝不沿用旧号、也不把旧号放回池子冷却复用。
+    """
+    global _device
+    with _device_lock:
+        _pool[:] = _register_batch(_POOL_SIZE)
+        _device = _pool[0]["dev"] if _pool else None
+        _save_pool()
+    if _pool:
+        _log("注册新一批设备号：%d 个（%s）" % (
+            len(_pool), ", ".join(str(e["dev"].get("deviceId")) for e in _pool)))
+    return [e["dev"] for e in _pool]
+
+
 def get_device():
-    """取设备凭据，没有就现场注册（约 1 秒，只发生一次）。"""
+    """取当前设备凭据；第一次调用时注册一批全新 3 个号（不复用旧号）。"""
     global _device
     with _device_lock:
         if _device:
             return _device
-        if not _pool:
-            _pool.extend(_load_pool())
-        dev = load_json(DEVICE_FILE)
-        if not (dev and dev.get("deviceId") and dev.get("secretKey")):
-            dev = T.new_device()
-            save_json(DEVICE_FILE, dev)
-        if not any(e["dev"].get("deviceId") == dev.get("deviceId") for e in _pool):
-            _pool.insert(0, {"dev": dev, "cool": 0, "uses": 0})
-            del _pool[_POOL_SIZE:]
-        _device = dev
-        return _device
+    _fresh_batch()
+    with _device_lock:
+        if _device:
+            return _device
+    # 全注册失败：退回到 device.json 旧号兜底（至少能拿到一个凭据）
+    dev = load_json(DEVICE_FILE)
+    if dev and dev.get("deviceId") and dev.get("secretKey"):
+        with _device_lock:
+            _device = dev
+            _pool.append({"dev": dev, "cool": 0, "uses": 0})
+        return dev
+    return None
 
 
 # 自动换设备号（多号池）：限额是按设备号算的——一个号连续约 100~150 次请求后返回
@@ -186,48 +220,34 @@ def pool_size():
 
 
 def rotate_device():
-    """换设备号。优先级：池中其它号 > 直接注册新号。
+    """当前号被限流时换号：标坏当前号，切到池里下一个没坏的号；3 个全坏则整批换新。
 
-    被限的号放回池子冷却 TND_COOL 秒；返回新 deviceId，换不了返回 None。
-    没有换号最短间隔：被限了就是被限了，下一次请求立刻换号，不等。
+    不把被限的号放回池子冷却复用（怀疑被永久拉黑），也不单个补注册——整批作废、
+    一次注册 3 个全新号。返回新 deviceId，换不了返回 None。
     """
     global _device, _last_rotate_ts
     now = time.time()
     old_id = str((get_device() or {}).get("deviceId") or "?")
     with _device_lock:
-        cur = _device
+        # 标坏当前号（不再复用）
         for e in _pool:
             if e["dev"].get("deviceId") == old_id:
-                e["cool"] = now + _COOL      # 被限流的号歇一会儿再轮到
+                e["badkey"] = True
         pick = next((e for e in _pool
-                     if e["dev"].get("deviceId") != old_id and e["cool"] <= now), None)
+                     if e["dev"].get("deviceId") != old_id and not e.get("badkey")), None)
     if pick is not None:
         with _device_lock:
             _device = pick["dev"]
         _last_rotate_ts = now
-        _log("换设备号：%s -> %s（池内，共 %d 个）" % (old_id, pick["dev"].get("deviceId"), len(_pool)))
+        _log("换设备号：%s -> %s（池内 %d 个）" % (old_id, pick["dev"].get("deviceId"), len(_pool)))
         _save_pool()
         return pick["dev"].get("deviceId")
-    if cur is not None and not any(e["dev"].get("deviceId") == old_id for e in _pool):
-        with _device_lock:
-            _pool.append({"dev": cur, "cool": now + _COOL, "uses": 0})
-    # 池里一个可用的都没有：直接注册新号（约 1 秒），新号立刻满额
-    try:
-        dev = T.new_device()
-    except Exception as exc:
-        _log("注册新设备号失败：%s" % exc)
-        return None
-    with _device_lock:
-        _device = dev
-        _pool.append({"dev": dev, "cool": 0, "uses": 0})
-        while len(_pool) > _POOL_SIZE:
-            # 淘汰冷却到期最晚（最久没用的）那个
-            _pool.sort(key=lambda e: e["cool"])
-            _pool.pop()
+    # 3 个号都标坏了：整批作废，注册 3 个全新号
+    devs = _fresh_batch()
     _last_rotate_ts = now
-    _log("注册新设备号：%s -> %s（池内 %d 个）" % (old_id, dev.get("deviceId"), len(_pool)))
-    _save_pool()
-    return dev.get("deviceId")
+    if devs:
+        return devs[0].get("deviceId")
+    return None
 
 
 # 换到新号也拿不到正文时，弄清楚到底是哪一类问题（状态页里写明）。
@@ -269,46 +289,23 @@ def _classify(book_id, item_id, exc, rotated=False):
 
     规则：
       Throttled 且已换到池里别的号 -> 设备号额度问题：换号即可，继续下；
-      Throttled 且换不了号（池里都冷却、新号也注册不上）-> 注册一个新号、只试一张：
-          新号能下 = 设备号被限到了上限；新号也空 = 所有号都下不了（按 IP/全局风控）；
-          新号报接口错误 = 接口变化，换号救不了。
+      Throttled 且 3 个号都坏、整批换了新号 -> 同样继续下；
+      Throttled 且连注册新批都失败 -> 当网络问题，歇一会儿重试。
       ApiError(kind=api)      -> 接口变化（换号救不了），记下来并在状态里写明；
       ApiError(kind=net)      -> 网络问题，歇一会儿再试；
       DecodeError             -> 解密失败（密钥/加密方式变了）；
       其他                     -> 其他错误。
     """
-    now = time.time()
     if isinstance(exc, T.Throttled):
-        # 换到的号以前拿空过正文？那就不是「换号就好」，走下面的复核
-        if rotated and not _bad_key_hit(get_device()):
+        # 被限流：rotate_device 已标坏当前号、切到池里下一个可用号；3 个全坏时
+        # 整批注册 3 个全新号。rotated=True 表示已经切到可用号（或新批），继续下。
+        if rotated:
             _set_diag(book_id, "device",
                       "设备号额度已满，已换号继续（%d 个号在用）" % pool_size())
             return "device", "设备号额度已满，已换号继续", True
-        try:
-            dev = T.new_device()
-        except Exception as pe:
-            dev = None
-            pr = {"ok": False, "kind": "network", "detail": "注册新号失败：%s" % pe}
-        if dev is not None:
-            # 先只用它试一张：能用才收进号池，用不了就不占号池名额
-            pr = T.probe_device(dev, item_id)
-            if pr["ok"]:
-                with _device_lock:
-                    _device = dev
-                    _pool.append({"dev": dev, "cool": 0, "uses": 0})
-            elif pr["kind"] == "device":
-                _mark_bad_key(dev)       # 记下：以后别把它当成「可用号」的证据（会自锁的写法已改）
-        if pr["ok"]:
-            _set_diag(book_id, "device", "设备号被限到了上限，已注册新号继续")
-            return "device", "设备号被限到了上限，已注册新号继续", True
-        if pr["kind"] == "api":
-            _set_diag(book_id, "api", "正文接口变化（%s）" % pr["detail"])
-            return "api", "正文接口变化（%s）" % pr["detail"], False
-        if pr["kind"] in ("network", "net"):
-            _set_diag(book_id, "network", "网络连不上正文接口")
-            return "network", "网络连不上正文接口", False
-        _set_diag(book_id, "limit", "新号和当前号都拿不到正文（全局限流）")
-        return "limit", "新号和当前号都拿不到正文（全局限流）", False
+        # 换不了号（连注册新批都失败）：当网络/注册失败处理，歇一会儿再试
+        _set_diag(book_id, "network", "换设备号失败，稍后重试")
+        return "network", "换设备号失败，稍后重试", False
     if isinstance(exc, DecodeError):
         _set_diag(book_id, "decrypt", str(exc))
         return "decrypt", str(exc), False
@@ -415,7 +412,16 @@ def read_chapter(book_id, idx):
     chapters = get_toc(book_id)
     if idx < 0 or idx >= len(chapters):
         raise IndexError("章节越界")
-    raw = T.fetch_raw(chapters[idx]["id"], get_device())
+    got = T.fetch_mget_raw([chapters[idx]["id"]], get_device())
+    rec = got.get(str(chapters[idx]["id"]))
+    if not rec:
+        raise IOError("mget 没返回本章正文")
+    raw = {
+        "title": rec.get("title") or chapters[idx]["title"],
+        "bookName": rec.get("bookName") or "",
+        "author": rec.get("author") or "",
+        "text": rec.get("text") or "",
+    }
     return store_chapter(book_id, idx, raw, chapters)
 
 
@@ -428,6 +434,10 @@ class DecodeError(IOError):
 
 
 def _decode_text(raw):
+    # 新 mget 接口已经在 tndlib 里解好（raw["text"] 是纯文本），直接用；
+    # 否则走旧的 decrypt_content（兼容历史缓存/降级路径）。
+    if raw.get("text") is not None:
+        return raw["text"]
     key = raw.get("decrypt_key") or raw.get("secretKey") or get_device()["secretKey"]
     try:
         return T.clean_content(T.decrypt_content(raw["content"], key))
@@ -706,6 +716,11 @@ def remove_book(book_id):
     except Exception:
         pass
 
+    # 先记下这本书的卷文件（warm 状态里），等下把 warm 文件删了就看不到了
+    ws = warm_state(book_id)
+    vol_files = [v.get("file") for v in (ws.get("snap_azw_vols") or []) if v.get("file")]
+    old_title = ws.get("snap_azw_title") or ""
+
     # data 缓存：章节 / 目录 / 追更状态
     n = 0
     for d, pat in (
@@ -731,13 +746,23 @@ def remove_book(book_id):
     except Exception:
         pass
 
-    # documents 里的 mobi（彻底删，释放书库空间）
-    if title:
+    # documents 里的分卷 MOBI（彻底删，释放书库空间）+ 旧版单本 MOBI
+    for fn in vol_files:
         try:
-            os.remove(mobi_path(title))
+            os.remove(os.path.join(DOC_DIR, fn))
             n += 1
         except OSError:
             pass
+    if title or old_title:
+        for t in {title, old_title}:
+            if not t:
+                continue
+            for lp in legacy_mobi_paths(t):
+                try:
+                    os.remove(lp)
+                    n += 1
+                except OSError:
+                    pass
 
     # 清内存里该书的痕迹，避免残留进程还拿着旧数据
     _meta_cache.pop(book_id, None)
@@ -886,9 +911,43 @@ def _short_author(author):
     return s if len(s) <= 12 else s[:12] + "…"
 
 
-def mobi_path(book_title):
-    """给 Kindle 原生阅读器的那份：MOBI6。"""
-    return os.path.join(DOC_DIR, "%s（连载）.mobi" % safe_name(book_title))
+# ---- 分卷（MOBI，Kindle 原生阅读器直接读）----------------------------------
+# 主卷：每卷 500 章（第 1 卷 1~500，第 2 卷 501~1000 …，最后一卷可为不足 500 的尾卷）。
+# 更新卷：主卷发布之后新出的章，单独进「更新卷」，每卷最多 50 章，放满就开新卷。
+VOL_SIZE = 500
+UPD_VOL_SIZE = 50
+VOL_EXT = ".mobi"
+
+
+_CN_DIGITS = "零一二三四五六七八九"
+
+
+def cn_num(n):
+    """卷号转中文数字：1 -> 一，10 -> 十，12 -> 十二，21 -> 二十一；>=100 用阿拉伯数字。"""
+    if n < 10:
+        return _CN_DIGITS[n]
+    if n < 100:
+        t, o = divmod(n, 10)
+        return ("" if t == 1 else _CN_DIGITS[t]) + "十" + (_CN_DIGITS[o] if o else "")
+    return str(n)
+
+
+def vol_display_name(book_title, kind, idx):
+    """一卷的显示名（也是 mobi 里的书名）：十日终焉(卷一) / 十日终焉(更新卷一)。"""
+    if kind == "update":
+        return "%s(更新卷%s)" % (book_title, cn_num(idx))
+    return "%s(卷%s)" % (book_title, cn_num(idx))
+
+
+def vol_file_name(book_title, kind, idx):
+    """一卷的文件名（在 documents 下）：十日终焉(卷一).mobi / 十日终焉(更新卷一).mobi。"""
+    return safe_name(vol_display_name(book_title, kind, idx)) + VOL_EXT
+
+
+def legacy_mobi_paths(book_title):
+    """旧版写过的单本 MOBI（迁移时清理）。"""
+    base = safe_name(book_title)
+    return [os.path.join(DOC_DIR, "%s（连载）.mobi" % base)]
 
 
 def _rm_stale(path):
@@ -1013,44 +1072,36 @@ def _update_worker(book_id, workers):
             pass
         todo = [i for i in range(total) if not _cached(book_id, i)]
         have = total - len(todo)
-        # 一次请求能带几章：服务端 batch_full 上限 30。手机的「缓存全本」就是
-        # 这么下的——30 章一个包，0.2~0.6 秒回来，桶满时整包给，桶快空时只给一两章。
-        # 2026-12 起 batch_full 已下线（见 tndlib.fetch_batch_raw），这时自动降级为
-        # 单章模式：一章一个请求，照样由 _slot() 匀速发牌。
-        BATCH = max(1, min(int(os.environ.get("TND_BATCH", str(T.BATCH_MAX))),
-                           T.BATCH_MAX))
+        # 新 mget 接口一次请求可带多个 item_ids（实测 20~50 章/请求、33~51 章/s 零限流）。
+        # 一次请求带 BATCH 章，减少请求数（风控按请求计）。旧 batch_full 接口已下线。
+        BATCH = max(1, min(int(os.environ.get("TND_BATCH", "30")), 100))
         UNIT = "章" if BATCH == 1 else "包"
         _save_warm(book_id, state="running", total=total, done=have,
                    newly=len(todo), started=t0, rate=0)
-        _log("update %s total=%d 本地已有=%d 需拉=%d 每包=%d 章（串行单包）"
+        _log("update %s total=%d 本地已有=%d 需拉=%d 每请求=%d 章（mget 批量）"
              % (book_id, total, have, len(todo), BATCH))
         okc = [have]
         lock = threading.Lock()
         stop_ev = threading.Event()
-        # 服务端是令牌桶 + 速率限制：一口气放行约 100~110 章后开始全空响应，被拒后
-        # 继续撞会让惩罚成倍延长（实测连撞 300 次后静默 90 秒只放出 1 章）。所以策略是
-        # 匀速起步、顺利则慢慢加速、一被拒立刻减速一半并暂停，让自己停到服务端能持续
-        # 供应的那个速度上一直下，绝不灌满惹毛它。
+        # 匀速起步、顺利则慢慢加速、一被限流就换号并歇一会儿（见 _reject）。
         st = warm_state(book_id)
-        # 批量接口下线后，每包 30 章变成每包 1 章：按「请求/秒」算的速率上限要跟着
-        # 放开（实测单章接口持续约 6 次/秒稳，超了回空体），「章/秒」的显示口径不变。
-        _fc = 1.0 if T.batch_available() else float(BATCH)
-        SINGLE = not T.batch_available()
-        # 速率单位跟着变：一章一请求时是「章/秒」，批量时是「包/秒」。
+        # 速率口径统一用「章/秒」：一次请求带 BATCH 章时，请求间隔 = BATCH / rate 秒。
+        # 实测新 mget 接口：单号 20 章/请求 拉到 1496 章 33 章/s 零限流；50 章/请求
+        # 51 章/s 零限流；3 设备并发 82 章/s 也零限流。这里上限取 30 章/s 留裕量。
+        SINGLE = BATCH <= 1
+        PER_REQ = 1 if SINGLE else BATCH
         RATE_MIN = float(os.environ.get("TND_RATE_MIN", "1.0"))
-        # 批量模式沿用原来的 6 包/秒；单章模式上限 6 章/秒（0.2~0.25 秒一次实测
-        # 连续 150 章都稳，0.12 秒就回空）。
-        RATE_MAX = float(os.environ.get("TND_RATE_MAX", "6"))
+        RATE_MAX = float(os.environ.get("TND_RATE_MAX", "30"))
         rate0 = max(RATE_MIN, min(float(os.environ.get("TND_RATE", "0")) or float(
-            st.get("rate_hint") or 2.0) * (_fc if SINGLE else 1.0), RATE_MAX))
+            st.get("rate_hint") or 8.0), RATE_MAX))
         pace = {"next": 0.0, "rate": max(RATE_MIN, min(rate0, RATE_MAX)),
                 "ok_run": 0, "pause": 0.0, "pauses": 0,
                 "mark": 0, "dead": 0, "rotated": 0,
-                "ok_since_diag": 0}          # 上次诊断之后又顺顺利利下了多少章
+                "ok_since_diag": 0, "last_acc": time.time()}
         reqs = [0]
 
         def _slot():
-            """匀速发牌：第 n 个请求至少在上一个之后 1/rate 秒才能发出。"""
+            """匀速发牌：相邻两个请求至少间隔 PER_REQ/rate 秒（rate 是 章/秒）。"""
             with lock:
                 reqs[0] += 1
                 now = time.time()
@@ -1058,31 +1109,33 @@ def _update_worker(book_id, workers):
                     wait = pace["pause"] - now
                 else:
                     t = max(now, pace["next"])
-                    pace["next"] = t + 1.0 / pace["rate"]
+                    pace["next"] = t + float(PER_REQ) / pace["rate"]
                     wait = t - now
             if wait > 0:
                 time.sleep(min(wait, 60.0))
             return not stop_ev.is_set()
 
-        def _ok():
+        def _ok(nch=1):
             with lock:
-                pace["ok_run"] += 1
-                pace["ok_since_diag"] += 1
+                pace["ok_run"] += nch
+                pace["ok_since_diag"] += nch
                 if pace["ok_since_diag"] >= 20 and warm_state(book_id).get("diag"):
                     # 顺利下了 20 章：之前的故障已经过去，清掉诊断
                     _save_warm(book_id, state="running", diag="", diag_msg="")
                     _diag_streak.update({"kind": "", "n": 0})
                     _log("连续顺利，清除故障诊断（%s）" % book_id)
-                # 连续顺利约 6 秒就试探性加速 15%
-                if pace["ok_run"] >= max(6, int(pace["rate"] * 6)):
-                    pace["rate"] = min(pace["rate"] * 1.15, RATE_MAX)
+                # 连续顺利 5 秒就试探性加速 25%
+                now = time.time()
+                if now - pace["last_acc"] >= 5.0 and pace["ok_run"] >= 1:
+                    pace["rate"] = min(pace["rate"] * 1.25, RATE_MAX)
                     pace["ok_run"] = 0
                     pace["pauses"] = 0
+                    pace["last_acc"] = now
 
         def _reject(exc, item_id=None):
             """掉了正文：先弄清是哪一类问题，再决定怎么处理（结论也写进状态页）。
 
-            限流       -> 立刻换设备号接着下（不等）；被限的号放回池子里冷却；
+            限流       -> 立刻换设备号接着下（不等）；3 个号全被限则整批注册新号；
             设备号     -> 换号后能下：就是设备号额度问题，继续；
             接口变化   -> 换号救不了，不瞎撞：停下并在状态里写「需更新插件」，不再自动重试；
             网络问题   -> 歇几秒，回到当前号接着试；
@@ -1093,8 +1146,7 @@ def _update_worker(book_id, workers):
                 pace["ok_run"] = 0
                 n = okc[0]
                 pace["pause"] = 0.0          # 默认不等待
-            # 被限流：先换号。池里有别的号就切过去；换不了（全在冷却/注册失败）时
-            # _classify 会注册一个新号复核对不对，再下结论。
+            # 被限流：先换号。池里有别的可用号就切过去；3 个全坏则整批注册新号。
             new_id = None
             if isinstance(exc, T.Throttled):
                 try:
@@ -1185,11 +1237,10 @@ def _update_worker(book_id, workers):
                     _log("update %s %d/%d %.1f 章/s" % (book_id, n, total, rate))
 
         def one_group(group):
-            """下载线程：发一批（最多 30 章）、把拿到的塞进队列，缺的下轮补。
+            """下载线程：一次 mget 请求拉一批（最多 BATCH 章），拿到的塞进队列，缺的下轮补。
 
-            服务端是令牌桶：桶满时整包 30 章全给，桶快空时一包里只给一两章。
-            所以「返回不满」不算故障，也不该停——把没给的挑出来下一包接着要，
-            这样它给多少我们吃多少，一秒钟都不浪费。
+            新接口一次请求可带多个 item_ids（服务端按章处理，时间近似线性），
+            缺章（部分没解出）不算故障：挑出来下一包接着要。
             """
             left = list(group)
             tries = 0
@@ -1200,37 +1251,34 @@ def _update_worker(book_id, workers):
                 if not _slot():
                     return 0
                 try:
-                    raws = T.fetch_batch_raw([chapters[i]["id"] for i in left],
-                                             get_device())
-                except T.BatchGone:
-                    # 批量接口已下线：返回 -1，调用方把之前所有没下到的章都
-                    # 改走单章路径，不丢章。
-                    _log("batch 不可用，改走单章接口")
-                    return -1
+                    got = T.fetch_mget_raw([chapters[i]["id"] for i in left],
+                                           get_device())
                 except T.Throttled as exc:
-                    # 整包空 = 这个号的额度满了：换号（可能只歇 1~2 秒）后同包重发
                     _reject(exc)
                     continue
                 except Exception as exc:
-                    # 网络抖动才重试
                     if tries >= 4:
                         _log("update fail %s #%d %s" % (book_id, left[0] + 1, exc))
                         return 0
                     time.sleep(0.4 * tries)
                     continue
-                if not raws:
+                if not got:
                     _reject(T.Throttled("整包没有正文（额度用完或被风控）"))
                     continue
-                _ok()
+                _ok(len(got))
                 for i in left[:]:
-                    raw = raws.get(str(chapters[i]["id"]))
-                    if raw:
-                        raw["decrypt_key"] = raw.get("secretKey") or get_device()["secretKey"]
+                    rec = got.get(str(chapters[i]["id"]))
+                    if rec:
+                        raw = {
+                            "title": rec.get("title") or chapters[i]["title"],
+                            "bookName": rec.get("bookName") or "",
+                            "author": rec.get("author") or "",
+                            "text": rec.get("text") or "",
+                        }
                         _queue.put((i, raw))
                         left.remove(i)
                 if left:
-                    # 桶半空：给它 0.15 秒回一点儿，立刻补要剩下的
-                    time.sleep(0.15)
+                    time.sleep(0.2)
             return 1
 
         def one(i):
@@ -1238,7 +1286,16 @@ def _update_worker(book_id, workers):
             一次请求一章，由 _slot() 匀速发牌，解码线程把 CPU 活接走。"""
             dev = get_device()
             try:
-                raw = T.fetch_raw(chapters[i]["id"], dev)
+                got = T.fetch_mget_raw([chapters[i]["id"]], dev)
+                rec = got.get(str(chapters[i]["id"]))
+                if not rec:
+                    raise T.Throttled("mget 没返回本章")
+                raw = {
+                    "title": rec.get("title") or chapters[i]["title"],
+                    "bookName": rec.get("bookName") or "",
+                    "author": rec.get("author") or "",
+                    "text": rec.get("text") or "",
+                }
             except Exception as exc:
                 # 分类 + 处理都在 _reject 里：限流当场换号续下，其余按类型歇/停/写状态
                 _reject(exc, (book_id, i))
@@ -1247,7 +1304,6 @@ def _update_worker(book_id, workers):
             if i % 20 == 0:
                 _save_warm(book_id, state="running")
             _ok()
-            raw["decrypt_key"] = raw.get("encryptKey") or raw.get("secretKey")
             _queue.put((i, raw))
             return 1
 
@@ -1256,7 +1312,7 @@ def _update_worker(book_id, workers):
             dec.start()
             # ---- 下载主循环：批量接口在线时「串行单包」，下线后「串行单章」----
             # 单章模式下 _slot() 按「请求/秒」发牌；批量模式下按「包/秒」。
-            state = {"mode": "batch" if (BATCH > 1 and T.batch_available()) else "single",
+            state = {"mode": "single" if SINGLE else "batch",
                      "gi": 0}          # 批量包的游标；切单章后不再使用
             inflight = {}              # 已交给解码队列、还没落盘的章（下轮不重复要）
             while not stop_ev.is_set():
@@ -1279,13 +1335,8 @@ def _update_worker(book_id, workers):
                 groups = [todo[i:i + BATCH] for i in range(0, len(todo), BATCH)]
                 if state["gi"] >= len(groups):
                     break
-                rc = one_group(groups[state["gi"]])
+                one_group(groups[state["gi"]])
                 state["gi"] += 1
-                if rc == -1:
-                    state["mode"] = "single"
-                    # 切到单章：速率单位从「包/秒」变成「请求/秒」，换算一下
-                    with lock:
-                        pace["rate"] = min(pace["rate"] * BATCH, RATE_MAX)
             _queue.put(None)
             # 最多等解码线程 180s；超时说明解码极慢（FAT32 写盘），正文其实已逐章落盘，
             # build_snapshot 会从磁盘缓存兜底，不丢数据，这里只记一条告警。
@@ -1364,12 +1415,12 @@ def _cached_chapter(book_id, i):
     return load_json(os.path.join(CACHE_DIR, key + ".json"))
 
 
-def _mobi_chapter(book_id, i, title):
+def _vol_chapter(book_id, i, title):
     """第 i 章的正文 HTML + 是否缺章。
 
     只读缓存，绝不联网。下载时已在内存预生成（_body_cache）就直接复用；否则从
     章节缓存现生成。章节缓存没有（服务端限额留下的占位）时返回占位文字并标缺章，
-    由 _publish_mobi 记进 warm 状态，下一轮补到后整本重写换回正文。
+    由 _publish_volumes 记进 warm 状态，下一轮补到后重写该卷换回正文。
     """
     with _body_cache_lock:
         body = _body_cache.get((book_id, i))
@@ -1382,90 +1433,136 @@ def _mobi_chapter(book_id, i, title):
     return mobilib.chapter_html(ch.get("title") or title, ch.get("text") or ""), False
 
 
-def _publish_mobi(book_id, titles, upto, meta):
-    """把前 upto 章写成 documents 里的 MOBI6，Kindle 系统阅读器可直接打开。
+def _plan_volumes(titles, upto, st, name):
+    """算分卷方案，返回 (vols, main_hi)。
+
+    vols: [{"kind": "main"|"update", "idx": N, "lo": a, "hi": b, "file": 文件名}]（lo 含、hi 不含）
+    规则：
+      · 主卷：第一次落盘时把当时的全部章按 500 一章切卷（最后一卷可不满 500）；
+        之后主卷范围不再变化（main_hi 记在 warm 状态里）。
+      · 更新卷：主卷之后就出的新章，每卷最多 50 章，放满开新卷。
+    """
+    old_vols = st.get("snap_azw_vols") or []
+    if st.get("snap_azw_title") and st.get("snap_azw_title") != name:
+        old_vols = []          # 书名变了：旧卷作废，重新按主卷切
+    main_hi = int(st.get("snap_azw_main_hi") or 0)
+    if not old_vols:
+        # 第一次：全按主卷 500 章切
+        main_hi = upto
+    elif main_hi <= 0:
+        # 老状态里没有 main_hi：从现有主卷末章推
+        mains = [v for v in old_vols if v.get("kind") == "main"]
+        main_hi = max([int(v.get("hi") or 0) for v in mains] or [0])
+    if main_hi <= 0:
+        main_hi = upto
+    vols = []
+    # 主卷
+    n_main = (main_hi + VOL_SIZE - 1) // VOL_SIZE
+    for k in range(n_main):
+        lo = k * VOL_SIZE
+        hi = min(lo + VOL_SIZE, main_hi)
+        vols.append({"kind": "main", "idx": k + 1, "lo": lo, "hi": hi,
+                     "file": vol_file_name(name, "main", k + 1)})
+    # 更新卷（只覆盖 main_hi 之后的新章）
+    if upto > main_hi:
+        n_upd = (upto - main_hi + UPD_VOL_SIZE - 1) // UPD_VOL_SIZE
+        for k in range(n_upd):
+            lo = main_hi + k * UPD_VOL_SIZE
+            hi = min(lo + UPD_VOL_SIZE, upto)
+            vols.append({"kind": "update", "idx": k + 1, "lo": lo, "hi": hi,
+                         "file": vol_file_name(name, "update", k + 1)})
+    return vols, main_hi
+
+
+def _publish_volumes(book_id, titles, upto, meta):
+    """按分卷方案把 0..upto 章写成 documents 里的 MOBI（每卷一个文件）。
 
     正文取章节缓存（下载时已解密落盘），这一步不联网。
-    MOBI 的记录表在文件头，格式上做不到 ZIP 那种原地追加；但旧正文可以从旧文件
-    里直接读出来接在新目录后面——追更只处理新增的几章，不再重读上千个缓存文件。
+    只重写「变了」的卷：卷范围/章标题变了、或上一轮留过缺章占位。
+    每卷的指纹（卷范围 + 标题指纹 + 缺章列表）记在 warm 状态的 snap_azw_vols 里。
     """
     if not os.path.isdir(DOC_DIR):
         return
-    path = mobi_path(meta["name"])
     st = warm_state(book_id)
-    old_title = st.get("snap_mobi_title")
-    if old_title and old_title != meta["name"]:
-        _rm_stale(mobi_path(old_title))
-    prev = int(st.get("snap_mobi") or 0)
-    # 上一轮因为服务端限额留下过缺章（占位文字）：这次必须整本重写，
-    # 否则「章数没变」会直接跳过，占位永远换不成正文
-    gaps = [i for i in (st.get("snap_missing") or []) if i < upto]
-    if (prev == upto and not gaps and st.get("snap_mobi_title") == meta["name"]):
-        try:
-            if os.path.getsize(path) > 1024:
-                return
-        except OSError:
-            pass
+    name = meta["name"]
+    old_title = st.get("snap_azw_title")
+    old_vols = st.get("snap_azw_vols") or []
+    # 书名变了：旧书名的卷文件都清掉，重新来
+    if old_title and old_title != name and old_vols:
+        for v in old_vols:
+            _rm_stale(os.path.join(DOC_DIR, v.get("file") or ""))
+    # 旧的单本 MOBI（迁移前留下的）：清掉，避免书库里有重复书
+    for lp in legacy_mobi_paths(name):
+        _rm_stale(lp)
 
-    started = time.time()
-    sig = _titles_sig(titles)
-    title_ok = st.get("snap_mobi_title") == meta["name"]
+    vols, main_hi = _plan_volumes(titles, upto, st, name)
+    prev_by_file = {}
+    for v in old_vols:
+        prev_by_file[v.get("file")] = v
 
-    # ---- 增量：章数对得上、前缀标题没变，就只补新章
-    sig_ok = st.get("snap_mobi_sig") == _titles_sig(titles[:prev])
-    if not sig_ok and prev and not st.get("snap_mobi_sig"):
-        # 老版本没在前一次记下指纹：让文件自己证明章数，别为此整本重写一遍
-        sig_ok = mobilib.mobile_chapters(path) == prev
-    if 0 < prev < upto and not gaps and title_ok and sig_ok and os.path.exists(path):
+    new_state = []
+    changed = False
+    for v in vols:
+        lo, hi = v["lo"], v["hi"]
+        vsig = _titles_sig(titles[lo:hi])
+        old = prev_by_file.get(v["file"])
+        path = os.path.join(DOC_DIR, v["file"])
+        old_sig = (old or {}).get("sig")
+        old_missing = (old or {}).get("missing") or []
+        # 现在缺哪些章（缓存里没有的）：跟上一轮记的缺章不同就要重写这一卷
+        # （上一轮补上了 / 这轮又缺了 / 缺的章变了 都算）
+        cur_missing = [i for i in range(lo, hi) if not _cached(book_id, i)]
+        need = (old is None or old_sig != vsig or old.get("lo") != lo or old.get("hi") != hi
+                or old_missing != cur_missing or not os.path.exists(path)
+                or os.path.getsize(path) <= 1024)
+        if not need:
+            new_state.append(dict(v, sig=vsig, missing=old_missing))
+            continue
+        changed = True
+        started = time.time()
         missing = []
 
-        def new_bodies():
-            for i in range(prev, upto):
-                body, miss = _mobi_chapter(book_id, i, titles[i])
+        def gen(lo=lo, hi=hi, missing=missing):
+            for i in range(lo, hi):
+                body, miss = _vol_chapter(book_id, i, titles[i])
                 if miss:
                     missing.append(i)
-                yield body
+                yield {"title": titles[i], "html": body}
 
         try:
-            got = mobilib.append_mobi_file(
-                path, book_id, meta["name"], meta["author"], titles, prev, new_bodies())
+            n, size = mobilib.build_mobi_file(
+                path, book_id, vol_display_name(name, v["kind"], v["idx"]),
+                meta.get("author") or "", gen())
         except Exception as exc:
-            _log("mobi append fail %s %s，退回全量" % (book_id, exc))
-            got = None
-        if got:
-            n, size = got
-            _save_warm(book_id, snap_mobi=n, snap_mobi_title=meta["name"],
-                       snap_mobi_sig=sig, snap_missing=missing)
-            _log("mobi append %s %d 章（+%d 章）%.1f MB %.2fs -> %s"
-                 % (book_id, n, n - prev, size / 1048576.0,
-                    time.time() - started, os.path.basename(path)))
-            return
-        _log("mobi append %s 旧文件不可续写，全量重建" % book_id)
+            _log("mobi fail %s %s (%s)" % (book_id, v["file"], exc))
+            # 保留旧状态条目，下次再试
+            if old is not None:
+                new_state.append(old)
+            continue
+        new_state.append(dict(v, sig=vsig, missing=missing))
+        _log("mobi %s %s [%d-%d] %d 章 %.1f MB %.2fs%s"
+             % (book_id, v["file"], lo + 1, hi, n, size / 1048576.0,
+                time.time() - started,
+                (" 缺章 %d" % len(missing)) if missing else ""))
 
-    missing = []
+    # 清理已不在新方案里的旧卷文件（比如书名变化、卷数减少）
+    for fn, v in prev_by_file.items():
+        if v.get("file") not in {x["file"] for x in vols} and fn:
+            _rm_stale(os.path.join(DOC_DIR, fn))
 
-    def gen():
-        for i in range(upto):
-            body, miss = _mobi_chapter(book_id, i, titles[i])
-            if miss:
-                missing.append(i)
-            yield {"title": titles[i], "html": body}
-
-    try:
-        n, size = mobilib.build_mobi_file(path, book_id, meta["name"],
-                                          meta["author"], gen())
-    except Exception as exc:
-        _log("mobi fail %s %s" % (book_id, exc))
-        return
-    _save_warm(book_id, snap_mobi=n, snap_mobi_title=meta["name"],
-               snap_mobi_sig=sig, snap_mobi_gaps=len(gaps), snap_missing=missing)
-    _log("mobi full %s %d 章 %.1f MB %.2fs -> %s"
-         % (book_id, n, size / 1048576.0, time.time() - started,
-            os.path.basename(path)))
+    all_missing = []
+    for v in new_state:
+        all_missing.extend(v.get("missing") or [])
+    _save_warm(book_id, snap_azw=upto, snap_azw_title=name,
+               snap_azw_vols=new_state, snap_azw_main_hi=main_hi,
+               snap_azw_gaps=len(all_missing), snap_missing=sorted(all_missing),
+               snap_mobi=upto)   # 兼容旧字段（状态页/详情页按钮读它判断是否已下载）
+    if changed:
+        _log("mobi done %s %d 章 共 %d 卷" % (book_id, upto, len(new_state)))
 
 
 def build_snapshot(book_id, upto=None):
-    """落地：documents 里的 MOBI6（Kindle 原生阅读器直接读）。"""
+    """落地：documents 里的分卷 MOBI（Kindle 原生阅读器直接读）。"""
     chapters = get_toc(book_id)
     total = len(chapters)
     if not total:
@@ -1475,7 +1572,7 @@ def build_snapshot(book_id, upto=None):
         meta = book_meta(book_id)
         titles = [(c["title"] or ("第 %d 章" % (i + 1)))
                   for i, c in enumerate(chapters[:upto])]
-        _publish_mobi(book_id, titles, upto, meta)
+        _publish_volumes(book_id, titles, upto, meta)
     except Exception as exc:
         _log("mobi step fail %s %s" % (book_id, exc))
     return upto, total
@@ -1695,14 +1792,14 @@ def opds_book(base, book_id):
         head = "更新" if snap else "下载"
         entries.append(
             '<entry><title>%s</title><id>urn:tnd:upd:%s</id><updated>%s</updated>'
-            '<content type="text">只拉本地没有的章节；书库 documents 里生成 .mobi'
-            '（Kindle 自带阅读器直接读），已下过的章节不会重下</content>'
+            '<content type="text">只拉本地没有的章节；书库 documents 里生成分卷 .mobi'
+            '（每卷 500 章，更新另开更新卷，Kindle 自带阅读器直接读），已下过的章节不会重下</content>'
             '<link rel="subsection" href="%s/update?book=%s" '
             'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
             % (head, book_id, now, base, book_id))
         entries.append(
             '<entry><title>删除</title><id>urn:tnd:del:%s</id><updated>%s</updated>'
-            '<content type="text">删书架登记、分章缓存、documents 里的 mobi，不可恢复</content>'
+            '<content type="text">删书架登记、分章缓存、documents 里的分卷 mobi，不可恢复</content>'
             '<link rel="subsection" href="%s/del?book=%s" '
             'type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>'
             % (book_id, now, base, book_id))
@@ -1735,7 +1832,7 @@ def opds_warm(base, book_id):
     total = int(st.get("total") or 0)
     state = st.get("state") or "idle"
     snap = int(st.get("snap_mobi") or 0)
-    title = st.get("snap_mobi_title") or ""
+    title = st.get("snap_azw_title") or st.get("snap_mobi_title") or ""
     pct = (done * 100 // total) if total else 0
     newly = int(st.get("newly") or 0)
     rate = float(st.get("rate") or 0)
@@ -1759,7 +1856,7 @@ def opds_warm(base, book_id):
         lines.append("看看有没有新章")
     elif state == "packing":
         lines.append("正在写入书库")
-        lines.append("写进 documents 里的 .mobi")
+        lines.append("写进 documents 里的分卷 .mobi")
     elif state == "pending":
         lines.append("已下 %d/%d 章" % (done, total))
         lines.append("剩 %d 章，稍后自动接着下（已装进书库）" % (total - done))
@@ -1787,7 +1884,17 @@ def opds_warm(base, book_id):
         if st.get("diag_msg"):
             lines.append(str(st["diag_msg"])[:120])
     if snap:
-        lines.append("书库里「%s（连载）」当前 %d 章" % (title or "本书", snap))
+        vols = st.get("snap_azw_vols") or []
+        if vols:
+            first = vol_display_name(title or "本书", vols[0].get("kind", "main"),
+                                     vols[0].get("idx", 1))
+            lines.append("书库里「%s」等共 %d 卷，当前 %d 章" % (first, len(vols), snap))
+            mains = [v for v in vols if v.get("kind") == "main"]
+            upds = [v for v in vols if v.get("kind") == "update"]
+            if upds:
+                lines.append("主卷 %d 卷 + 更新卷 %d 卷" % (len(mains), len(upds)))
+        else:
+            lines.append("书库里「%s」当前 %d 章" % (title or "本书", snap))
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     entries = [
         '<entry><title>%s</title><id>urn:tnd:updstate:%s:%d</id>'

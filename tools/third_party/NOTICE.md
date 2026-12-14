@@ -24,3 +24,16 @@
 - [KindleModding/KUAL](https://github.com/KindleModding/KUAL)
 - [koreader/koreader](https://github.com/koreader/koreader)
 - [KindleModding/WinterBreak](https://github.com/KindleModding/WinterBreak)（hotfix 参考）
+
+## tools/third_party/azwreader.koplugin/
+
+来源：<https://github.com/Darthagnon/azwreader-koreader>（`azwreader.koplugin/`，v0.10.1）
+
+许可：GNU General Public License v3.0 or later（GPL-3.0-or-later，见该目录 LICENSE）
+
+用途：KOReader 插件，给 KOReader 增加 AZW3（KF8）文档支持（注册 `azw3` provider，
+把 KF8 解成 HTML 后交给 crengine 渲染，目录可用）。安装到设备的
+`/mnt/us/koreader/plugins/azwreader.koplugin/` 后，KOReader 才能在文件管理器里看到并打开
+番茄阅读生成的 .azw3。
+
+注意：该插件读取 AZW3 时会在 `/mnt/us/koreader/cache/azwreader/` 生成 HTML 缓存。

@@ -1044,6 +1044,136 @@ def fetch_raw(item_id, device, retries=2):
     }
 
 
+# ============================ 新正文接口（mget，2026-12 起） ============================
+# 2026-12 番茄把正文接口从 GET reading/reader/full/v（aid=1967）换成了
+# POST novelfm-hl.snssdk.com/novelfm/playerapi/full/mget/v1/（aid=3040），
+# 且正文改用「CM 握手（Diffie-Hellman，RFC 3526 1536 位 MODP 群）」动态协商密钥：
+#   1. 客户端取 32 字节私钥 priv（对 P-1 取模），算 pub = 2^priv mod P；
+#   2. 用固定握手密钥（ac25c6…，即旧的 REGISTER_KEY_MASTER）AES-128-CBC 加密
+#      pub 的大端字节，拼随机 IV，base64 → 放进请求体 "key"；
+#   3. 服务端回它自己的公钥（响应里每个 item 的 "key"）；
+#   4. shared = server_key^priv mod P，取大端字节前 32 字节作 AES-256 密钥；
+#   5. 正文 = base64 解出的 [iv(16)][密文]，AES-256-CBC 解密后去 PKCS7。
+# 一次 mget 可带多个 item_ids、共享同一个 key（一次握手解多章）。
+MGET_URL = ("https://novelfm-hl.snssdk.com/novelfm/playerapi/full/mget/v1/"
+            "?aid=3040&app_name=novelapp&channel=0&device_id=%(device_id)s"
+            "&device_platform=android&device_type=UGFFI55&iid=%(iid)s"
+            "&os_version=0&version_code=58932&version_name=5.8.9.32")
+MGET_AID = 3040
+
+_CM_PRIME = int(
+    "ffffffffffffffffc90fdaa22168c234c4c6628b80dc1cd129024e088a67cc74"
+    "020bbea63b139b22514a08798e3404ddef9519b3cd3a431b302b0a6df25f14374fe1356d6d51c245"
+    "e485b576625e7ec6f44c42e9a637ed6b0bff5cb6f406b7edee386bfb5a899fa5ae9f24117c4b1fe6"
+    "49286651ece45b3dc2007cb8a163bf0598da48361c55d39a69163fa8fd24cf5f83655d23dca3ad96"
+    "1c62f356208552bb9ed529077096966d670c354e4abc9804f1746c08ca237327ffffffffffffffff", 16)
+_CM_PRIME_MINUS_1 = _CM_PRIME - 1
+_CM_HANDSHAKE_KEY = REGISTER_KEY_MASTER   # ac25c67ddd8f38c1b37a2348828e222e（复用）
+
+
+def _cm_handshake():
+    """做一次 CM 握手，返回 (key_b64, priv)。priv 解密响应正文时要用。"""
+    priv_bytes = rnd(32)
+    priv = int.from_bytes(priv_bytes, "big") % _CM_PRIME_MINUS_1
+    pub = pow(2, priv, _CM_PRIME)
+    pub_bytes = pub.to_bytes((pub.bit_length() + 7) // 8, "big")
+    iv = rnd(16)
+    ct = aes_cbc_encrypt(pkcs7_pad(pub_bytes, 16), _CM_HANDSHAKE_KEY, iv)
+    key_b64 = b64e(iv + ct)
+    return key_b64, priv
+
+
+def _cm_decrypt(priv, server_key_b64, content_b64):
+    """用 CM 握手的私钥解一章正文，返回 UTF-8 文本。"""
+    server = int.from_bytes(b64d(server_key_b64), "big")
+    shared = pow(server, priv, _CM_PRIME)
+    sb = shared.to_bytes((shared.bit_length() + 7) // 8, "big")
+    aes_key = sb[:32]
+    blob = b64d(content_b64)
+    iv, ct = blob[:16], blob[16:]
+    plain = pkcs7_unpad(aes_cbc_decrypt(ct, aes_key, iv), 16)
+    return plain.decode("utf-8", "replace")
+
+
+def fetch_mget_raw(item_ids, device, retries=2):
+    """新正文接口：一次 mget 拉若干章，返回 {item_id: {"title","bookName","author","text"}}。
+
+    内部完成 CM 握手 + 解密 + clean_content（正文已经是纯文本）。
+    失败分类沿用旧的语义：Throttled=限流/风控，ApiError(kind=api)=接口变化，
+    ApiError(kind=net)=网络。
+    """
+    ids = [str(x) for x in item_ids if x]
+    if not ids:
+        return {}
+    last = None
+    for attempt in range(retries + 1):
+        key_b64, priv = _cm_handshake()
+        url = MGET_URL % {"device_id": device["deviceId"], "iid": device["installId"]}
+        body = json.dumps({"book_id": "", "item_ids": ids, "key": key_b64},
+                          separators=(",", ":"))
+        query = url.split("?", 1)[1]
+        stub = md5_hex(body)
+        ts = int(time.time())
+        headers = {"User-Agent": UA, "Content-Type": "application/json; charset=utf-8",
+                   "x-ss-req-ticket": str(ts * 1000), "x-khronos": str(ts),
+                   "x-ss-stub": stub}
+        headers["x-argus"] = argus_get_sign(query_string=query, stub_hex=stub, timestamp=ts,
+                                             device_id=device["deviceId"],
+                                             install_id=device["installId"], aid=MGET_AID)
+        headers["x-ladon"] = ladon_encrypt(ts, LICENSE_ID, MGET_AID, rnd(4))
+        try:
+            code, resp = http_request(url, data=body.encode("utf-8"), headers=headers, timeout=15)
+        except Exception as exc:
+            last = ApiError("mget 网络失败：%s" % str(exc)[:80])
+            time.sleep(0.3 * (attempt + 1))
+            continue
+        if code != 200:
+            last = ApiError("mget HTTP %s" % code, kind="api")
+            time.sleep(0.3 * (attempt + 1))
+            continue
+        text = resp.decode("utf-8", "replace")
+        if not text.strip():
+            raise Throttled("mget 返回空响应（设备号限量或被风控）")
+        try:
+            root = json.loads(text)
+        except ValueError:
+            last = ApiError("mget 返回非 JSON：%r" % text[:80], kind="api")
+            time.sleep(0.3 * (attempt + 1))
+            continue
+        if root.get("code") not in (0, None):
+            if str(root.get("code")) == "-1":
+                raise Throttled("mget 请求过于频繁")
+            last = ApiError("mget 业务错误 code=%s %s"
+                            % (root.get("code"), str(root.get("message"))[:60]), kind="api")
+            time.sleep(0.3 * (attempt + 1))
+            continue
+        infos = ((root.get("data") or {}).get("item_infos")) or {}
+        out = {}
+        for iid, item in infos.items():
+            item = item or {}
+            ck = str(item.get("content") or "")
+            sk = str(item.get("key") or "")
+            title = str(item.get("title") or "")
+            if not ck or ck == "Invalid" or not sk:
+                continue
+            try:
+                txt = _cm_decrypt(priv, sk, ck)
+            except Exception:
+                continue
+            nd = item.get("novel_data") or {}
+            out[str(iid)] = {"title": title,
+                             "bookName": str(nd.get("book_name") or ""),
+                             "author": str(nd.get("author") or ""),
+                             "text": clean_content(txt)}
+        if out:
+            return out
+        # 没解出任何一章：可能是这一批全被风控，当限流
+        raise Throttled("mget 没有解出正文（设备号额度用完或被风控）")
+    if isinstance(last, ApiError):
+        raise last
+    raise ApiError("mget 不可用：%s" % (type(last).__name__,))
+
+
 BATCH_MAX = 30          # batch_full 一次最多 30 章带正文（接口已下线，仅作上限参考）
 
 # 批量接口是否还活着。2026-12 实测：所有接入点上的 batch_full 都固定返回

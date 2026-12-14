@@ -29,3 +29,8 @@ backup/tnd/data/epub/
 backup/tnd/data/xhtml/
 backup/tnd/data/warm/
 backup/tnd/config/device.json
+backup/tnd/data/devices.json
+backup/tnd/data/search/
+backup/tnd/data/toc/
+backup/tnd/data/books/
+backup/tnd/data/*.txt

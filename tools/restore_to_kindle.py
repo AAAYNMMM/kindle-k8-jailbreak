@@ -131,6 +131,10 @@ def main():
                 continue
             print("  %-28s -> %s" % (s_rel, d_rel))
             total += copy_tree(s, os.path.join(root, d_rel), a.dry_run)
+        print("  KOReader 插件 azwreader.koplugin（读 AZW3 用）")
+        total += copy_tree(os.path.join(REPO, "tools", "third_party", "azwreader.koplugin"),
+                           os.path.join(root, "koreader", "plugins", "azwreader.koplugin"),
+                           a.dry_run)
 
     print("\n%s：%d 个文件" % ("将写入" if a.dry_run else "已写入", total))
     if not a.dry_run:

@@ -2,7 +2,7 @@
 <extension>
 	<information>
 		<name>WiFi Transfer</name>
-		<version>1.2.0-k8</version>
+		<version>1.3.0-k8</version>
 		<author>mzlogin / k8 port</author>
 		<id>wifi-transfer</id>
 	</information>

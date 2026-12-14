@@ -3,7 +3,7 @@
 Kindle 端跑一个网页服务，电脑或手机浏览器打开就能把电子书直接传进 `documents/`。
 
 - 上游项目：<https://github.com/mzlogin/kual-wifi-transfer>（MIT）
-- 本目录版本：1.2.0-k8，针对 5.16.x 固件做过适配
+- 本目录版本：1.3.0-k8，针对 5.16.x 固件做过适配；1.3 起可在同一页面「上传代码（番茄模块）」，见下文
 
 ## 前置条件：python3
 
@@ -25,6 +25,12 @@ Kindle 端跑一个网页服务，电脑或手机浏览器打开就能把电子�
 4. 回到 Kindle 书架，书就在里面了
 
 服务是后台进程，退出 KUAL 不会中断；不用时点 `2. 停止服务`，或直接重启 Kindle。
+
+### 上传番茄模块代码
+
+页面第二张卡片「上传代码（番茄模块）」只接受白名单文件名（`reader.py`、`tndlib.py`、`mobilib.py`、`azwlib.py`、`selfupdate.py`、`run.sh`、`update.sh`、`start.sh`、`stop.sh`、`common.sh`、`wifi.sh`、`main.py`），分别写到 `/mnt/us/tnd/` 或扩展目录；上传 `reader.py` / `tndlib.py` / `mobilib.py` / `azwlib.py` / `run.sh` 后会自动清 `__pycache__` 并重启番茄阅读服务。.sh 里的 CRLF 会自动转成 LF。
+
+> 该服务没有鉴权，只应在同一 WiFi 下临时开启；用完记得停止。
 
 ## 与原版的差异
 

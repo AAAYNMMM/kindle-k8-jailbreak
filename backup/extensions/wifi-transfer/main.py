@@ -10,6 +10,8 @@ Kindle WiFi 传书 —— 基于 mzlogin/kual-wifi-transfer (MIT) 改造
   3. 上传主体改成「按 Content-Length 精确截断」，不再逐行 readline，大文件快很多
   4. 只接受电子书扩展名，避免随手传进来一个 .bin 被系统当成更新包
   5. 首页显示设备 IP、剩余空间、已上传数量
+  6. 额外接受白名单里的代码文件名（reader.py / tndlib.py …），直接落到
+     /mnt/us/tnd 或扩展目录；核心文件更新后自动重启番茄服务
 
 用法: python3 main.py run|stop|status
 """
@@ -35,14 +37,33 @@ except ImportError:  # python < 3.7
 
 BIND_PORT = int(os.environ.get("WIFI_PORT", "8000"))
 DOCS_DIR = os.environ.get("WIFI_DOCS", "/mnt/us/documents")
+TND_DIR = os.environ.get("WIFI_TND", "/mnt/us/tnd")
+EXT_DIR = os.environ.get("WIFI_EXT", "/mnt/us/extensions")
 PIDFILE = os.environ.get("WIFI_PID", "/var/tmp/wifi-transfer.pid")
-VERSION = "1.2.0-k8"
+VERSION = "1.3.0-k8"
 
 ALLOWED_EXT = (
     ".azw3", ".azw", ".mobi", ".epub", ".pdf", ".txt",
     ".prc", ".pdb", ".doc", ".docx", ".rtf", ".fb2",
     ".cbz", ".cbr", ".zip", ".kfx", ".azw3.tmp",
 )
+
+# 代码上传白名单：只认这些文件名，内容写到固定位置（不能传别的名字，也不能指定路径）
+# 值：(目标路径, 是否可执行, 写入后是否重启番茄服务)
+CODE_TARGETS = {
+    "reader.py": (os.path.join(TND_DIR, "reader.py"), False, True),
+    "tndlib.py": (os.path.join(TND_DIR, "tndlib.py"), False, True),
+    "mobilib.py": (os.path.join(TND_DIR, "mobilib.py"), False, True),
+    "azwlib.py": (os.path.join(TND_DIR, "azwlib.py"), False, True),
+    "selfupdate.py": (os.path.join(TND_DIR, "selfupdate.py"), False, False),
+    "run.sh": (os.path.join(TND_DIR, "run.sh"), True, True),
+    "update.sh": (os.path.join(EXT_DIR, "tomato-reader", "bin", "update.sh"), True, False),
+    "start.sh": (os.path.join(EXT_DIR, "tomato-reader", "bin", "start.sh"), True, False),
+    "stop.sh": (os.path.join(EXT_DIR, "tomato-reader", "bin", "stop.sh"), True, False),
+    "common.sh": (os.path.join(EXT_DIR, "tomato-reader", "bin", "common.sh"), True, False),
+    "wifi.sh": (os.path.join(EXT_DIR, "wifi-transfer", "bin", "wifi.sh"), True, False),
+    "main.py": (os.path.join(EXT_DIR, "wifi-transfer", "main.py"), False, False),
+}
 
 PAGE_HEAD = """<!DOCTYPE html>
 <html><head><meta charset="utf-8">
@@ -119,6 +140,14 @@ class Handler(BaseHTTPRequestHandler):
   <div class="meta">一次传一个文件 · 支持 azw3 / azw / mobi / epub / pdf / txt</div>
 </div>
 <div class="card">
+  <form enctype="multipart/form-data" method="post" action="/upload">
+    <input name="file" type="file" accept=".py,.sh">
+    <input type="submit" value="上传代码（番茄模块）">
+  </form>
+  <div class="meta">只认白名单文件名：reader.py / tndlib.py / mobilib.py / azwlib.py / selfupdate.py / run.sh / update.sh / main.py 等<br>
+  核心文件更新后会自动重启番茄服务</div>
+</div>
+<div class="card">
   <div class="meta" style="text-align:left">
     可用空间：<b>%s</b><br>
     最近的文件：%s
@@ -176,31 +205,57 @@ class Handler(BaseHTTPRequestHandler):
             return False, "文件名不合法"
 
         ext = os.path.splitext(filename)[1].lower()
-        if ext not in ALLOWED_EXT:
-            return False, "不支持的格式：%s（只允许电子书）" % (ext or "无扩展名")
+        code = CODE_TARGETS.get(filename)
+        if code is not None:
+            dest, is_exec, need_restart = code
+            as_code = True
+        elif ext in ALLOWED_EXT:
+            dest, is_exec, need_restart, as_code = os.path.join(DOCS_DIR, filename), False, False, False
+        elif ext in (".py", ".sh"):
+            return False, "不在代码白名单里的文件：%s" % filename
+        else:
+            return False, "不支持的格式：%s（只允许电子书或白名单代码文件）" % (ext or "无扩展名")
 
         # 尾部 = \r\n + --boundary-- + \r\n
         tail_len = 2 + len(marker) + 2 + 2
         data_len = remain - tail_len
         if data_len <= 0:
             return False, "文件内容为空"
+        if data_len > 8 * 1024 * 1024:
+            return False, "文件太大（上限 8 MB）"
 
-        dest = os.path.join(DOCS_DIR, filename)
         tmp = dest + ".part"
         try:
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
             with open(tmp, "wb") as out:
                 left = data_len
+                carry = b""
                 while left > 0:
                     chunk = self.rfile.read(min(65536, left))
                     if not chunk:
                         break
+                    got = len(chunk)
+                    left -= got
+                    if as_code:
+                        chunk = carry + chunk
+                        if chunk.endswith(b"\r"):
+                            carry, chunk = b"\r", chunk[:-1]
+                        else:
+                            carry = b""
+                        chunk = chunk.replace(b"\r\n", b"\n")
                     out.write(chunk)
-                    left -= len(chunk)
+                if carry:
+                    out.write(carry)
             # 校验尾部标记，确认截断位置算对了
             tail = self.rfile.read(tail_len)
             if marker not in tail:
                 os.remove(tmp)
                 return False, "数据结尾校验失败，请重试"
+            if is_exec:
+                try:
+                    os.chmod(tmp, 0o755)
+                except OSError:
+                    pass
             os.replace(tmp, dest)
             os.system("sync")
         except Exception as e:
@@ -210,6 +265,18 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
             return False, "写入失败：%s" % e
+
+        if as_code:
+            shutil.rmtree(os.path.join(TND_DIR, "__pycache__"), ignore_errors=True)
+            sys.stderr.write("code upload: %s -> %s\n" % (filename, dest))
+            note = ""
+            if need_restart:
+                r = os.system("/bin/sh %s >/dev/null 2>&1"
+                              % os.path.join(EXT_DIR, "tomato-reader", "bin", "start.sh"))
+                note = "，番茄服务已重启" if r == 0 else "，但重启番茄服务失败（看 tnd/tnd.log）"
+            elif filename == "main.py":
+                note = "（WiFi 传书本身要从 KUAL 重启后生效）"
+            return True, "已更新代码：%s -> %s%s" % (filename, dest, note)
 
         size = os.path.getsize(dest) / 1024.0 / 1024.0
         return True, "已保存：%s（%.1f MB）" % (filename, size)
