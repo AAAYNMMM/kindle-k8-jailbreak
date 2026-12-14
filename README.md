@@ -52,7 +52,7 @@ Kindle 联网后从 KUAL 启动，纯 Python 3 标准库实现：拉取连载正
 
 两种方式都不用连 USB：
 
-1. **Kindle 自己从 GitHub 拉取**：KUAL →「番茄阅读」→「3. 从 GitHub 更新代码（需 WiFi）」。`tnd/selfupdate.py` 按白名单从 `AAAYNMMM/kindle-k8-jailbreak` 的 `main` 分支拉取 `reader.py`、`tndlib.py`、`mobilib.py`、扩展脚本等，与本地比对后原子替换，核心文件有变化会自动重启服务。按 `raw.githubusercontent.com → jsdelivr → gh-proxy` 顺序回退；所有源都连不上时第一次失败就中止（不会傻等）。进度和结果显示在 Kindle 屏幕上（eips，英文：`TND update: DONE/already up to date/FAILED`），完整日志：`/mnt/us/tnd/selfupdate.log`。
+1. **Kindle 自己从 GitHub 拉取**：KUAL →「番茄阅读」→「3. 从 GitHub 更新代码（需 WiFi）」。`tnd/selfupdate.py` 按白名单从 `AAAYNMMM/kindle-k8-jailbreak` 的 `main` 分支拉取 `reader.py`、`tndlib.py`、`mobilib.py`、扩展脚本等，与本地比对后原子替换，核心文件有变化会自动重启服务。按 `fastly.jsdelivr.net → gcore.jsdelivr.net → ghproxy.net → raw.githubusercontent.com → cdn.jsdelivr.net → gh-proxy.com` 顺序回退（Kindle 在国内网络下前两个可用；raw/cdn.jsdelivr 常被重置）；所有源都连不上时连续失败即中止（不会傻等）。进度和结果显示在 Kindle 屏幕上（eips，英文：`TND update: DONE/already up to date/FAILED`），完整日志：`/mnt/us/tnd/selfupdate.log`。
 2. **手机网页上传**：KUAL →「WiFi 传书」→ 启动服务，手机浏览器打开页面，在「上传代码（番茄模块）」里选下载好的 .py/.sh。只认白名单文件名（`reader.py`、`tndlib.py`、`mobilib.py`、`azwlib.py`、`selfupdate.py`、`run.sh`、`update.sh`、`start.sh`、`stop.sh`、`common.sh`、`wifi.sh`、`main.py`），写入固定位置，上传 `reader.py` 等核心文件后自动重启番茄服务。注意该服务无鉴权，只在需要时开启，用完在 KUAL 里停掉。
 
 > 远程操控（可选）：KOReader 自带 SSH 插件（`/mnt/us/koreader/dropbear`，端口 2222）。在 `/mnt/us/koreader/settings.reader.lua` 里加 `["SSH_autostart"] = true`、`["SSH_allow_no_password"] = true`，打开一次 KOReader 后即可在局域网用 `ssh -p 2222 root@<kindle-ip>` 登录（同网段）。

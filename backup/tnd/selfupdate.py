@@ -24,10 +24,17 @@ REPO = os.environ.get("TND_UPDATE_REPO", "AAAYNMMM/kindle-k8-jailbreak")
 BRANCH = os.environ.get("TND_UPDATE_BRANCH", "main")
 ROOT = os.environ.get("TND_UPDATE_ROOT", "/mnt/us")   # 设备根；本地测试可覆盖
 
+# 下载源顺序：Kindle 在国内网络下 raw.githubusercontent / cdn.jsdelivr 会被重置，
+# 实测可用的是 fastly/gcore.jsdelivr 和 ghproxy.net；gh-proxy.com 能通但会缓存旧文件，放最后。
 _RAW = "https://raw.githubusercontent.com/%s/%s/%%s" % (REPO, BRANCH)
-_DL = "https://cdn.jsdelivr.net/gh/%s@%s/%%s" % (REPO, BRANCH)
-_PROXY = "https://gh-proxy.com/" + _RAW
-BASES = [b for b in (os.environ.get("TND_UPDATE_BASE", "").strip(), _RAW, _DL, _PROXY) if b]
+_JS_FASTLY = "https://fastly.jsdelivr.net/gh/%s@%s/%%s" % (REPO, BRANCH)
+_JS_GCORE = "https://gcore.jsdelivr.net/gh/%s@%s/%%s" % (REPO, BRANCH)
+_JS_CDN = "https://cdn.jsdelivr.net/gh/%s@%s/%%s" % (REPO, BRANCH)
+_GHPROXY_NET = "https://ghproxy.net/" + _RAW
+_GHPROXY = "https://gh-proxy.com/" + _RAW
+BASES = [b for b in (os.environ.get("TND_UPDATE_BASE", "").strip(),
+                     _JS_FASTLY, _JS_GCORE, _GHPROXY_NET,
+                     _RAW, _JS_CDN, _GHPROXY) if b]
 
 # (仓库内路径, 设备相对 ROOT 的路径, 是否可执行)
 FILES = [
