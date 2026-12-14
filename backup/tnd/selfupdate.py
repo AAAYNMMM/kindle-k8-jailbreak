@@ -52,6 +52,14 @@ FILES = [
 CORE_FILES = ("tnd/reader.py", "tnd/tndlib.py", "tnd/mobilib.py", "tnd/run.sh")
 
 
+class HttpError(IOError):
+    """服务器有回应但状态码不是 200（比如文件不存在 404）。"""
+
+    def __init__(self, status):
+        IOError.__init__(self, "HTTP %d" % status)
+        self.status = status
+
+
 class Fetcher(object):
     """同一主机的 HTTPS 连接复用，免得每拉一个文件都重做一次 TLS 握手（Kindle 上很慢）。"""
 
@@ -59,7 +67,7 @@ class Fetcher(object):
         self._ctx = None
         self._conn = {}
 
-    def get(self, url, timeout=20):
+    def get(self, url, timeout=10):
         for _ in range(3):
             parts = urllib.parse.urlsplit(url)
             host = parts.hostname
@@ -101,7 +109,7 @@ class Fetcher(object):
             if resp.will_close:
                 self._conn.pop(host, None)
             if resp.status != 200:
-                raise IOError("HTTP %d" % resp.status)
+                raise HttpError(resp.status)
             return body
         raise IOError("重定向次数过多")
 
@@ -128,6 +136,7 @@ def main():
 
     def fetch(repo_path):
         last = None
+        http_err = None
         for k in range(len(BASES)):
             i = (base_i[0] + k) % len(BASES)
             try:
@@ -135,20 +144,39 @@ def main():
                 base_i[0] = i
                 # 白名单里都是文本文件：统一成 LF，免得仓库里混进 CRLF 把 .sh 弄坏/反复判不同
                 return data.replace(b"\r\n", b"\n")
+            except HttpError as exc:
+                last = exc
+                http_err = exc
             except Exception as exc:
                 last = exc
+        # 有下载源明确回了 HTTP 错误码（比如 404）：按单个文件失败处理；
+        # 所有源都是连不上/超时：抛原始网络异常，交给上层判断是不是断网
+        if http_err is not None:
+            raise http_err
         raise last
 
     log("=== 从 %s@%s 检查更新%s ===" % (REPO, BRANCH, "（只看不写）" if check_only else ""))
     changed, failed, same = [], [], 0
+    net_fail = 0
+    aborted = False
     for repo_path, rel, is_exec in FILES:
         dst = os.path.join(ROOT, rel)
         try:
             data = fetch(repo_path)
-        except Exception as exc:
+        except HttpError as exc:
             failed.append(rel)
             log("失败  %s：%s" % (rel, exc))
             continue
+        except Exception as exc:
+            failed.append(rel)
+            net_fail += 1
+            log("失败  %s：%s" % (rel, exc))
+            if net_fail >= 2:
+                aborted = True
+                log("网络不通：所有下载源都连不上，跳过剩余文件")
+                break
+            continue
+        net_fail = 0
         try:
             with open(dst, "rb") as f:
                 old = f.read()
@@ -201,7 +229,8 @@ def main():
                 log("重启失败：%s" % exc)
         elif any(c in CORE_FILES for c in changed):
             log("核心代码有更新：因为带 --no-restart（或不在设备上），没有重启服务")
-    log("完成：更新 %d 个，无变化 %d 个，失败 %d 个" % (len(changed), same, len(failed)))
+    log("完成：更新 %d 个，无变化 %d 个，失败 %d 个%s"
+        % (len(changed), same, len(failed), "（网络不通已中止）" if aborted else ""))
     return 1 if failed else 0
 
 

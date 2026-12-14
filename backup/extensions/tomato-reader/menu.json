@@ -24,7 +24,7 @@
 					"name": "3. 从 GitHub 更新代码（需 WiFi）",
 					"priority": 3,
 					"action": "bin/update.sh",
-					"exitmenu": false,
+					"exitmenu": true,
 					"status": true,
 					"date": true
 				}
