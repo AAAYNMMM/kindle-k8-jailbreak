@@ -16,7 +16,8 @@ show() {
 }
 
 find_py() {
-  for c in python3 /mnt/us/python3/bin/python3 /mnt/us/python/bin/python3 \
+  for c in python3 /mnt/us/python3/bin/python3.9 /mnt/us/python3/bin/python3 \
+           /mnt/us/python/bin/python3.9 /mnt/us/python/bin/python3 \
            /usr/local/bin/python3 /opt/bin/python3 /mnt/us/python/bin/python; do
     if command -v "$c" >/dev/null 2>&1; then
       echo "$c"
