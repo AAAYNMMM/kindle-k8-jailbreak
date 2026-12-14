@@ -8,11 +8,12 @@
     python3 selfupdate.py --no-restart
 
 只拉白名单里的文件（见 FILES），不会动 data/ 里的书单、缓存、设备号。
-拉取顺序：raw.githubusercontent.com -> jsdelivr -> gh-proxy，前一个不通自动换下一个。
+拉取顺序见 BASES（国内优先 jsdelivr fastly/gcore 与 ghproxy.net），前一个不通自动换下一个。
 结果写进 /mnt/us/tnd/selfupdate.log，并打印到 stdout。
 """
 import http.client
 import os
+import re
 import shutil
 import ssl
 import subprocess
@@ -20,6 +21,7 @@ import sys
 import time
 import urllib.parse
 
+VERSION = 3   # selfupdate.py 自身的版本；镜像缓存滞后时避免把本地新版换回旧版
 REPO = os.environ.get("TND_UPDATE_REPO", "AAAYNMMM/kindle-k8-jailbreak")
 BRANCH = os.environ.get("TND_UPDATE_BRANCH", "main")
 ROOT = os.environ.get("TND_UPDATE_ROOT", "/mnt/us")   # 设备根；本地测试可覆盖
@@ -121,6 +123,14 @@ class Fetcher(object):
         raise IOError("重定向次数过多")
 
 
+def _selfupdate_ver(blob):
+    """从 selfupdate.py 源码里取 VERSION = N；老版本没有这行就当 0。"""
+    if not blob:
+        return 0
+    m = re.search(rb"^VERSION\s*=\s*(\d+)", blob, re.M)
+    return int(m.group(1)) if m else 0
+
+
 def main():
     args = set(sys.argv[1:])
     check_only = "--check" in args
@@ -191,6 +201,10 @@ def main():
             old = None
         if old == data:
             same += 1
+            continue
+        if rel == "tnd/selfupdate.py" and _selfupdate_ver(data) < _selfupdate_ver(old):
+            log("跳过 tnd/selfupdate.py：镜像上还是旧版（v%d < 本地 v%d），等镜像刷新后再试"
+                % (_selfupdate_ver(data), _selfupdate_ver(old)))
             continue
         if check_only:
             changed.append(rel)
